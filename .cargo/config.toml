@@ -1,0 +1,19 @@
+# Build settings for Windows, same as Servo's own repository.
+# Docs: https://book.servo.org/building/win-msvc.html
+
+[target.x86_64-pc-windows-msvc]
+linker = "lld-link.exe"
+
+[env]
+# Lets only these crates use unstable compiler features while on stable Rust.
+RUSTC_BOOTSTRAP = "crown,script,script_webcrypto,script_webgpu,script_bindings,style_tests,mozjs,mozjs_sys"
+SERVO_STYLE_THREAD_STACK_SIZE_KB = "8192"
+CC_x86_64_pc_windows_msvc = "clang-cl.exe"
+CXX_x86_64_pc_windows_msvc = "clang-cl.exe"
+# Extracted moztools-4.0 from https://github.com/servo/servo-build-deps/releases
+# (its bin\mozmake.exe is needed to build the JavaScript engine).
+# Change this path if you put moztools somewhere else.
+MOZTOOLS_PATH = "C:/Users/SweetHome/Documents/Brave_rust/tools/moztools/4.0"
+
+[build]
+target-dir = "target"
