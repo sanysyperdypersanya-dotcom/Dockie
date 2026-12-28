@@ -3,7 +3,7 @@
 //! `pump()`, after `Servo::spin_event_loop()` has returned.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -87,6 +87,62 @@ fn unix_now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// Opens a local file in the system's default program without spawning a
+/// console process (the old `cmd /C start` flashed a `cmd.exe` window).
+#[cfg(target_os = "windows")]
+fn open_in_default_app(path: &Path) -> std::io::Result<()> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            window: *mut core::ffi::c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> *mut core::ffi::c_void;
+    }
+    fn wide(text: &OsStr) -> Vec<u16> {
+        text.encode_wide().chain(std::iter::once(0)).collect()
+    }
+    let operation = wide(OsStr::new("open"));
+    let file = wide(path.as_os_str());
+    // SW_SHOWNORMAL = 1; ShellExecuteW returns a value greater than 32 on success.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if result as isize > 32 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn open_in_default_app(path: &Path) -> std::io::Result<()> {
+    std::process::Command::new("open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+fn open_in_default_app(path: &Path) -> std::io::Result<()> {
+    std::process::Command::new("xdg-open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
 }
 
 /// Where all local "volumes" live: `prefs.json`, `history.json`,
@@ -1719,17 +1775,8 @@ impl Running {
     fn open_history_file(&mut self) {
         self.save_history();
         let path = self.data_dir.join(HISTORY_FILE);
-        let result = if cfg!(target_os = "windows") {
-            std::process::Command::new("cmd")
-                .args(["/C", "start", "", &path.to_string_lossy()])
-                .spawn()
-        } else if cfg!(target_os = "macos") {
-            std::process::Command::new("open").arg(&path).spawn()
-        } else {
-            std::process::Command::new("xdg-open").arg(&path).spawn()
-        };
-        match result {
-            Ok(_) => log::info!("opened history file {}", path.display()),
+        match open_in_default_app(&path) {
+            Ok(()) => log::info!("opened history file {}", path.display()),
             Err(error) => log::warn!("could not open history file {}: {error}", path.display()),
         }
     }

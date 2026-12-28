@@ -1,6 +1,11 @@
 //! Dockie: a small desktop browser built on the Servo engine with an egui
 //! interface (toolbar on top, tabs at the bottom).
 
+// Release builds are GUI applications: Windows does not attach a console
+// (Windows Terminal / conhost) when Dockie or its content processes start.
+// Debug builds keep the console so logs stay visible during development.
+#![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
+
 mod app;
 mod cookies_bridge;
 mod engine;
