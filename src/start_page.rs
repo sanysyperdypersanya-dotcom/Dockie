@@ -1,6 +1,7 @@
 //! Built-in start page ("Нова вкладка"): a local `data:` URL with the search
-//! form, the container status badges, the saved images (bookmarks) and a note
-//! about local-only storage. Styled in the dark Docker-inspired palette.
+//! form, the saved images (bookmarks) and a note about local-only storage.
+//! Styled in the dark Docker-inspired palette with a quiet radial glow and a
+//! faint dot grid.
 
 use dockie::bookmarks::Bookmark;
 
@@ -46,7 +47,12 @@ pub fn paused_label(paused: usize) -> String {
 /// with `innerHTML` when the saved images change.
 pub fn images_section_html(bookmarks: &[Bookmark]) -> String {
     let body = if bookmarks.is_empty() {
-        "<div class=\"empty\"><strong>Збережених сторінок ще немає</strong>\
+        "<div class=\"empty\"><span class=\"empty-icon\" aria-hidden=\"true\">\
+         <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.6' \
+         stroke-linecap='round' stroke-linejoin='round'>\
+         <path d='M12 3.5l2.6 5.3 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.3-4.1 5.9-.8z'></path>\
+         </svg></span>\
+         <strong>Збережених сторінок ще немає</strong>\
          <span>Додайте сторінку зірочкою в адресному рядку — вона з’явиться тут</span></div>"
             .to_string()
     } else {
@@ -93,11 +99,13 @@ location.href=String(template).replace('{{query}}',encodeURIComponent(query));}}
 }
 
 /// Builds the `data:text/html;charset=utf-8,...` URL of the start page.
-/// `search_url` is the configured search template (`{query}` placeholder).
+/// `search_url` is the configured search template (`{query}` placeholder);
+/// `data_dir_label` is the short, privacy-friendly data folder label shown in
+/// the footer (for example `%APPDATA%\Dockie`), which opens the folder on click.
 pub fn start_url(
     bookmarks: &[Bookmark],
     _status: &StartStatus,
-    data_dir: &str,
+    data_dir_label: &str,
     search_url: &str,
 ) -> String {
     let images_section = images_section_html(bookmarks);
@@ -109,66 +117,98 @@ pub fn start_url(
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
 <title>Нова вкладка</title>\
 <style>\
-:root{{--bg:#0b1a2b;--surface:#102338;--surface2:#17304a;--border:#223f5a;--border2:#34556f;\
---accent:#0db7ed;--text:#e8f1f8;--secondary:#9fb3c8;--muted:#7f9ab3;\
---mono:Consolas,\"Cascadia Mono\",monospace}}\
+:root{{--bg:#0b1a2b;--bg-deep:#071220;--surface:#102338;--surface2:#17304a;--border:#223f5a;\
+--border2:#34556f;--accent:#0db7ed;--green:#4cc38a;--text:#e8f1f8;--secondary:#9fb3c8;\
+--muted:#7f9ab3;--mono:Consolas,\"Cascadia Mono\",monospace}}\
 *{{box-sizing:border-box}}\
 html,body{{min-height:100%}}\
 body{{margin:0;font-family:\"Segoe UI\",system-ui,-apple-system,sans-serif;color:var(--text);\
-background:var(--bg);font-size:14px;line-height:1.5}}\
-.brand{{max-width:1040px;margin:0 auto;padding:48px 48px 0;display:flex;\
-justify-content:center;text-align:center}}\
-.wordmark{{font-size:20px;font-weight:600;color:var(--text)}}\
-main{{max-width:1040px;margin:0 auto;padding:24px 48px 28px;min-height:calc(100vh - 96px);\
+font-size:14px;line-height:1.5;background-color:var(--bg-deep);\
+background-image:radial-gradient(rgba(159,179,200,.05) 1px,transparent 1px),\
+radial-gradient(1000px 620px at 50% 30%,#0e2237 0%,#0b1a2b 50%,#071220 100%);\
+background-size:22px 22px,100% 100%;background-position:center top,center top}}\
+.brand{{max-width:1040px;margin:0 auto;padding:32px 48px 0;display:flex;align-items:center;\
+justify-content:center;gap:10px}}\
+.logo{{display:grid;grid-template-columns:repeat(3,6px);grid-auto-rows:5px;gap:2px}}\
+.logo i{{display:block;border-radius:1px;background:var(--accent);opacity:.9}}\
+.logo b{{grid-column:1 / span 3;display:block;height:2px;border-radius:1px;background:var(--accent);\
+opacity:.75}}\
+.wordmark{{font-size:18px;font-weight:600;color:var(--text)}}\
+.local-badge{{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;\
+background:rgba(16,35,56,.72);border:1px solid var(--border);font-family:var(--mono);font-size:11px;\
+color:var(--secondary)}}\
+.local-dot{{width:6px;height:6px;border-radius:50%;background:var(--green)}}\
+main{{max-width:1040px;margin:0 auto;padding:38px 48px 28px;min-height:calc(100vh - 62px);\
 display:flex;flex-direction:column}}\
-.launch{{max-width:680px;margin:0 auto;text-align:center}}\
-h1{{font-size:32px;font-weight:500;line-height:1.15;margin:0 0 20px;color:var(--text);text-align:center}}\
-form.search{{display:flex;gap:8px;margin:0 auto;max-width:660px}}\
-input[type=search]{{flex:1;min-width:0;font:inherit;font-size:15px;height:48px;padding:0 16px;border-radius:10px;\
-border:1px solid var(--border);background:var(--surface);color:var(--text);outline:none;text-align:center}}\
+.launch{{width:100%;max-width:860px;margin:0 auto}}\
+form.search{{display:flex;gap:10px;width:100%;margin:0 auto}}\
+.search-field{{position:relative;flex:1;min-width:0;display:flex;align-items:center;height:50px;\
+border-radius:12px;border:1px solid var(--border);background:var(--surface)}}\
+.search-field:focus-within{{border-color:var(--accent);box-shadow:0 0 0 3px rgba(13,183,237,.14)}}\
+.search-icon{{position:absolute;left:16px;width:17px;height:17px;color:var(--muted);pointer-events:none}}\
+input[type=search]{{width:100%;height:100%;padding:0 16px 0 44px;border:0;border-radius:12px;\
+background:transparent;color:var(--text);font:inherit;font-size:15px;outline:none}}\
 input[type=search]::placeholder{{color:var(--muted)}}\
-input[type=search]:focus{{border-color:var(--accent)}}\
-button{{font:inherit;font-size:15px;font-weight:500;height:48px;padding:0 20px;border:1px solid transparent;\
-border-radius:10px;cursor:pointer;color:#04121f;background:var(--accent)}}\
+button{{font:inherit;font-size:15px;font-weight:500;height:50px;padding:0 26px;border:1px solid transparent;\
+border-radius:12px;cursor:pointer;color:#04121f;background:var(--accent)}}\
 button:hover{{background:#3cc6f2}}\
-section.images{{margin:48px auto 0;width:100%;max-width:860px}}\
+section.images{{margin:42px auto 0;width:100%;max-width:860px}}\
 .sec-head{{display:flex;align-items:baseline;gap:12px;margin:0 0 12px}}\
 h2{{font-size:14px;font-weight:500;margin:0;color:var(--text)}}\
 .count{{font-family:var(--mono);font-size:12px;color:var(--muted)}}\
 ul.images-list{{list-style:none;margin:0;padding:0;display:grid;gap:4px;counter-reset:image}}\
-ul.images-list a{{display:flex;align-items:center;gap:16px;min-height:56px;padding:10px 16px;border-radius:10px;\
-background:var(--surface);border:1px solid var(--border);color:var(--text);text-decoration:none}}\
+ul.images-list a{{display:flex;align-items:center;gap:16px;min-height:56px;padding:10px 16px;\
+border-radius:10px;background:var(--surface);border:1px solid var(--border);color:var(--text);\
+text-decoration:none}}\
 ul.images-list a:hover{{background:var(--surface2);border-color:var(--border2)}}\
 ul.images-list a::before{{counter-increment:image;content:counter(image,decimal-leading-zero);\
 font-family:var(--mono);font-size:12px;color:var(--muted);min-width:22px}}\
 .img-text{{min-width:0;display:flex;flex-direction:column;gap:2px}}\
 .img-title{{font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}\
-.img-url{{font-family:var(--mono);font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;\
-white-space:nowrap}}\
-.empty{{padding:20px 24px;border-radius:12px;border:1px solid var(--border);background:var(--surface);\
-color:var(--secondary);font-size:14px;line-height:1.55;text-align:left}}\
-.empty strong{{display:block;color:var(--text);font-weight:500;margin-bottom:2px}}\
-footer.local{{margin-top:auto;padding-top:16px;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;\
-align-items:center;justify-content:space-between;gap:8px 24px;font-size:12px;color:var(--muted)}}\
+.img-url{{font-family:var(--mono);font-size:12px;color:var(--muted);overflow:hidden;\
+text-overflow:ellipsis;white-space:nowrap}}\
+.empty{{display:flex;flex-direction:column;align-items:center;gap:4px;padding:28px 24px;\
+border-radius:12px;border:1px dashed var(--border2);background:rgba(16,35,56,.5);color:var(--secondary);\
+font-size:13.5px;line-height:1.55;text-align:center}}\
+.empty-icon{{display:flex;align-items:center;justify-content:center;width:38px;height:38px;\
+margin-bottom:6px;border-radius:50%;border:1px solid var(--border);background:var(--surface);\
+color:var(--accent)}}\
+.empty-icon svg{{width:18px;height:18px}}\
+.empty strong{{display:block;color:var(--text);font-weight:500;font-size:14px}}\
+footer.local{{margin-top:auto;padding-top:16px;border-top:1px solid var(--border);display:flex;\
+flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px;font-size:12px;\
+color:var(--muted)}}\
 code{{font-family:var(--mono);font-size:12px;color:var(--secondary)}}\
+.path-link{{color:inherit;text-decoration:none;cursor:pointer}}\
+.path-link code{{border-bottom:1px dashed var(--border2)}}\
+.path-link:hover code{{color:var(--accent);border-bottom-color:var(--accent)}}\
 .kbd{{font-family:var(--mono);font-size:11px;color:var(--secondary);background:var(--surface);\
 border:1px solid var(--border);border-radius:4px;padding:1px 6px}}\
 </style></head><body>\
-<header class=\"brand\"><span class=\"wordmark\">Dockie</span></header>\
+<header class=\"brand\">\
+<span class=\"logo\" aria-hidden=\"true\"><i></i><i></i><i></i><i></i><i></i><b></b></span>\
+<span class=\"wordmark\">Dockie</span>\
+<span class=\"local-badge\"><span class=\"local-dot\"></span>local</span>\
+</header>\
 <main>\
 <section class=\"launch\">\
-<h1>Нова вкладка</h1>\
 <form class=\"search\" id=\"c-search\" action=\"#\" method=\"get\">\
+<div class=\"search-field\">\
+<svg class=\"search-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" \
+stroke-linecap=\"round\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"7\"></circle>\
+<path d=\"M20 20l-4.2-4.2\"></path></svg>\
 <input type=\"search\" name=\"q\" placeholder=\"Пошук або адреса\" autocomplete=\"off\" autofocus>\
+</div>\
 <button type=\"submit\">Знайти</button></form>\
 </section>\
 <section class=\"images\" id=\"c-images\">{images_section}</section>\
 <footer class=\"local\">\
-<span>Дані зберігаються лише локально: <code>{data_dir}</code></span>\
+<span>Дані зберігаються лише локально: <a class=\"path-link\" href=\"dockie://open-data\" \
+title=\"Відкрити теку даних\"><code>{data_dir_label}</code></a></span>\
 <span>Команда <code>volume</code> у палітрі <span class=\"kbd\">Ctrl+K</span></span>\
 </footer>\
 </main>__SEARCH_SCRIPT__</body></html>",
-        data_dir = escape_html(data_dir),
+        data_dir_label = escape_html(data_dir_label),
     );
     let html = html.replace("__SEARCH_SCRIPT__", &script);
 
@@ -234,40 +274,51 @@ mod tests {
     }
 
     #[test]
-    fn start_url_contains_search_status_and_images() {
+    fn start_url_contains_search_brand_and_images() {
         let status = StartStatus { running: 1, paused: 0 };
         let default_search = "https://duckduckgo.com/?q={query}";
-        let url = start_url(
-            &[],
-            &status,
-            r"C:\Users\Test\AppData\Roaming\Dockie",
-            default_search,
-        );
+        let label = r"%APPDATA%\Dockie";
+        let url = start_url(&[], &status, label, default_search);
         assert!(is_start_url(&url));
         let html = url.split_once(',').unwrap().1;
         let decoded = percent_decode(html);
+        // Wide search field with a magnifier icon inside.
         assert!(decoded.contains("id=\"c-search\""));
+        assert!(decoded.contains("class=\"search-field\""));
+        assert!(decoded.contains("class=\"search-icon\""));
         assert!(decoded.contains("name=\"q\""));
+        assert!(decoded.contains("max-width:860px"));
+        assert!(decoded.contains("focus-within"));
         assert!(decoded.contains(&format!(
             "window.__dockieSearchTemplate = \"{default_search}\""
         )));
         assert!(decoded.contains("addEventListener('submit'"));
         assert!(decoded.contains("encodeURIComponent(query)"));
         assert!(!decoded.contains("action=\"https://duckduckgo.com/\""));
-        assert!(!decoded.contains("1 вкладка працює"));
-        assert!(!decoded.contains("status-row"));
-        assert!(!decoded.contains("tagline"));
-        assert!(decoded.contains("Збережених сторінок ще немає"));
-        assert!(decoded.contains("Образи"));
-        assert!(decoded.contains(r"C:\Users\Test\AppData\Roaming\Dockie"));
-        assert!(decoded.contains("volume"));
-        // Docker-blue palette without gradients or glow.
+        // No duplicated big heading: logo + Dockie + local badge only.
+        assert!(!decoded.contains("<h1>"));
+        assert!(!decoded.contains(">Нова вкладка</h1>"));
+        assert!(decoded.contains("class=\"logo\""));
+        assert!(decoded.contains("class=\"wordmark\">Dockie</span>"));
+        assert!(decoded.contains("class=\"local-badge\""));
+        // Docker atmosphere: faint radial glow and dot grid.
+        assert!(decoded.contains("radial-gradient"));
+        assert!(decoded.contains("background-size:22px 22px"));
+        assert!(!decoded.contains("linear-gradient"));
         assert!(decoded.contains("#0b1a2b"));
         assert!(decoded.contains("#0db7ed"));
         assert!(!decoded.contains("#161513"));
-        assert!(!decoded.contains("radial-gradient"));
-        assert!(!decoded.contains("linear-gradient"));
-        assert!(decoded.contains("text-align:center"));
+        // Footer: short local path that opens the data folder on click.
+        assert!(decoded.contains("href=\"dockie://open-data\""));
+        assert!(decoded.contains("<code>%APPDATA%\\Dockie</code>"));
+        assert!(decoded.contains("volume"));
+        assert!(!decoded.contains("1 вкладка працює"));
+        assert!(!decoded.contains("status-row"));
+        // Empty state: dashed card with a star icon, centred text.
+        assert!(decoded.contains("class=\"empty-icon\""));
+        assert!(decoded.contains("border:1px dashed"));
+        assert!(decoded.contains("Збережених сторінок ще немає"));
+        assert!(decoded.contains("Образи"));
 
         let bookmarks = vec![Bookmark {
             url: "https://example.com/?a=1&b=2".into(),
@@ -276,7 +327,7 @@ mod tests {
         }];
         let paused = StartStatus { running: 2, paused: 1 };
         let decoded = percent_decode(
-            start_url(&bookmarks, &paused, r"C:\Data", default_search)
+            start_url(&bookmarks, &paused, label, default_search)
                 .split_once(',')
                 .unwrap()
                 .1,
@@ -292,7 +343,7 @@ mod tests {
         let status = StartStatus { running: 1, paused: 0 };
         let template = "https://example.org/find?q={query}&x=</script>";
         let decoded = percent_decode(
-            start_url(&[], &status, r"C:\Data", template)
+            start_url(&[], &status, r"%APPDATA%\Dockie", template)
                 .split_once(',')
                 .unwrap()
                 .1,
@@ -315,7 +366,7 @@ mod tests {
         let start = start_url(
             &bookmarks,
             &status,
-            r"C:\Users\Тест\AppData\Roaming\Dockie",
+            r"%APPDATA%\Dockie",
             "https://duckduckgo.com/?q={query}",
         );
         let parsed = url::Url::parse(&start).expect("start page URL must parse");
@@ -327,6 +378,8 @@ mod tests {
         let empty = images_section_html(&[]);
         assert!(empty.contains("<span class=\"count\">0</span>"));
         assert!(empty.contains("Збережених сторінок ще немає"));
+        assert!(empty.contains("class=\"empty-icon\""));
+        assert!(empty.contains("<svg"));
         assert!(!empty.contains("images-list"));
 
         let bookmarks = vec![

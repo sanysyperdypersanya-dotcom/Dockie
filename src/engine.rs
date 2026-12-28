@@ -9,8 +9,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use servo::{
-    CreateNewWebViewRequest, EmbedderControl, EmbedderControlId, LoadStatus, WebView,
-    WebViewDelegate, WebViewId,
+    CreateNewWebViewRequest, EmbedderControl, EmbedderControlId, LoadStatus, NavigationRequest,
+    WebView, WebViewDelegate, WebViewId,
 };
 use url::Url;
 
@@ -27,6 +27,8 @@ pub enum EngineEvent {
     CreateNew(WebViewId, CreateNewWebViewRequest),
     ShowControl(WebViewId, EmbedderControl),
     HideControl(WebViewId, EmbedderControlId),
+    /// A local link on the built-in start page asked to open the data folder.
+    OpenDataDir,
 }
 
 #[derive(Clone, Default)]
@@ -53,6 +55,18 @@ impl Delegate {
 }
 
 impl WebViewDelegate for Delegate {
+    /// The start page footer links to `dockie://open-data` to reveal the local
+    /// data folder. Intercept that one built-in action and allow every other
+    /// page-initiated navigation to continue as usual.
+    fn request_navigation(&self, _webview: WebView, request: NavigationRequest) {
+        if request.url.scheme() == "dockie" && request.url.host_str() == Some("open-data") {
+            request.deny();
+            self.queue.push(EngineEvent::OpenDataDir);
+        } else {
+            request.allow();
+        }
+    }
+
     fn notify_url_changed(&self, webview: WebView, url: Url) {
         self.queue.push(EngineEvent::UrlChanged(webview.id(), url));
     }

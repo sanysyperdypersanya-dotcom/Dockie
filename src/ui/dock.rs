@@ -7,9 +7,8 @@ use std::collections::HashSet;
 
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{
-    Align, Button, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Order, Panel,
-    Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder,
-    Vec2,
+    Align, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Order, Panel, Rect,
+    Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
 };
 use dockie::tabs::{Container, TabEntry, TabList};
 
@@ -61,16 +60,7 @@ pub fn tab_strip(
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Ship").size(15.0).color(theme::TEXT));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let add = ui
-                        .add(
-                            Button::new(
-                                RichText::new("+ папка")
-                                    .size(12.0)
-                                    .color(theme::SECONDARY),
-                            )
-                            .frame(false),
-                        )
-                        .on_hover_text("Нова папка");
+                    let add = new_folder_button(ui);
                     if add.clicked() {
                         actions.push(UiAction::NewContainer);
                     }
@@ -379,6 +369,77 @@ fn draw_ghost(ui: &Ui, tabs: &TabList, item: DockDragItem, pointer: egui::Pos2) 
     );
 }
 
+/// Light outlined action button in the sidebar header ("+ папка").
+fn new_folder_button(ui: &mut Ui) -> Response {
+    let label = "+ папка";
+    let font = FontId::proportional(11.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), theme::SECONDARY);
+    let size = Vec2::new(galley.size().x + 18.0, 22.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = response.hovered();
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(6),
+        if hovered { theme::SURFACE_HI } else { theme::SURFACE },
+    );
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(
+            1.0_f32,
+            if hovered {
+                theme::BORDER_STRONG
+            } else {
+                theme::BORDER
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let color = if hovered { theme::TEXT } else { theme::SECONDARY };
+    let galley = painter.layout_no_wrap(label.to_string(), font, color);
+    painter.galley(
+        egui::pos2(
+            rect.center().x - galley.size().x / 2.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
+    response.on_hover_text("Нова папка")
+}
+
+/// Small dark pill with the number of tabs in a folder.
+fn count_pill(ui: &mut Ui, count: usize) {
+    let galley = ui.painter().layout_no_wrap(
+        count.to_string(),
+        FontId::monospace(10.5),
+        theme::SECONDARY,
+    );
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(galley.size().x + 11.0, 18.0),
+        Sense::hover(),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(9), theme::SURFACE);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(9),
+        Stroke::new(1.0_f32, theme::BORDER),
+        StrokeKind::Inside,
+    );
+    painter.galley(
+        egui::pos2(
+            rect.center().x - galley.size().x / 2.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        theme::SECONDARY,
+    );
+}
+
 fn small_icon_button(ui: &mut Ui, hint: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
     if response.hovered() {
@@ -503,11 +564,7 @@ fn folder_row(
                 let shown_name = truncate_with_ellipsis(&container.name, 20);
                 ui.label(RichText::new(shown_name).size(13.0).color(theme::TEXT))
                     .on_hover_text(&container.name);
-                ui.label(
-                    RichText::new(tab_count.to_string())
-                        .font(FontId::monospace(11.0))
-                        .color(theme::MUTED),
-                );
+                count_pill(ui, tab_count);
             }
 
             if cancel {
@@ -593,16 +650,6 @@ fn container_tab(
 ) -> Rect {
     let full_title = tab_title(tab);
     let label = truncate_with_ellipsis(&full_title, 24);
-    let text_color = if is_paused {
-        theme::MUTED
-    } else if is_active {
-        theme::TEXT
-    } else {
-        theme::SECONDARY
-    };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label, FontId::proportional(13.0), text_color);
 
     // Geometry: [strip][pad][dot][gap][title][gap][close][pad]
     let pad_left = 8.0;
@@ -615,19 +662,35 @@ fn container_tab(
         ui.allocate_exact_size(Vec2::new(width, TAB_HEIGHT), Sense::click_and_drag());
     let response = response.on_hover_text(&full_title);
 
+    // Hover follows the pointer over the tab rectangle (not `response.hovered()`),
+    // so the highlight and the close button stay visible while the pointer is
+    // over the close button itself.
+    let pointer_over = ui.rect_contains_pointer(rect);
+    let hovered = !is_active && pointer_over;
+    let text_color = if is_paused {
+        theme::MUTED
+    } else if is_active || pointer_over {
+        theme::TEXT
+    } else {
+        theme::SECONDARY
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label, FontId::proportional(13.0), text_color);
+
     let painter = ui.painter();
     let rounding = CornerRadius::same(TAB_RADIUS);
 
     let bg = if is_active {
         theme::SURFACE_HI
-    } else if response.hovered() {
+    } else if hovered {
         theme::SURFACE
     } else {
         Color32::TRANSPARENT
     };
     let border = if is_active {
         theme::BORDER_STRONG
-    } else if response.hovered() {
+    } else if hovered {
         theme::BORDER
     } else {
         Color32::TRANSPARENT
@@ -668,7 +731,7 @@ fn container_tab(
         rect.left() + pad_left + dot + gap,
         rect.center().y - galley.size().y / 2.0,
     );
-    let text_right = if is_active || response.hovered() {
+    let text_right = if is_active || pointer_over {
         rect.right() - close_w - pad_right - 2.0
     } else {
         rect.right() - 6.0
@@ -683,7 +746,7 @@ fn container_tab(
 
     // Close button ("×" drawn with two strokes so it is crisp at any DPI).
     // Shown on the active tab and on hover only, like Zen / modern browsers.
-    let show_close = is_active || response.hovered();
+    let show_close = is_active || pointer_over;
     let close_center = egui::pos2(rect.right() - pad_right - close_w / 2.0, rect.center().y);
     let close = if show_close {
         let close_rect = Rect::from_center_size(close_center, Vec2::splat(close_w));

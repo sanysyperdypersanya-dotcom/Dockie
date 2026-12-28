@@ -596,6 +596,10 @@ impl Running {
                 }
                 self.save_session();
             },
+            EngineEvent::OpenDataDir => {
+                log::debug!("start page asked to open the local data folder");
+                self.open_data_dir();
+            },
             EngineEvent::TitleChanged(id, title) => {
                 let Some(tab_id) = self.tab_for_webview(id) else {
                     return;
@@ -786,7 +790,21 @@ impl Running {
         }
     }
 
-    fn data_dir_display(&self) -> String {
+    /// Short, privacy-friendly label for the data folder shown on the start
+    /// page (`%APPDATA%\Dockie` instead of the full path with the user name).
+    /// Custom locations outside the user's profile are shown as they are.
+    fn data_dir_label(&self) -> String {
+        if cfg!(target_os = "windows") {
+            if let Some(appdata) = std::env::var_os("APPDATA") {
+                if let Ok(rest) = self.data_dir.strip_prefix(PathBuf::from(appdata)) {
+                    return format!("%APPDATA%\\{}", rest.display());
+                }
+            }
+        } else if let Some(home) = std::env::var_os("HOME") {
+            if let Ok(rest) = self.data_dir.strip_prefix(PathBuf::from(home)) {
+                return format!("~/{}", rest.display());
+            }
+        }
         self.data_dir.display().to_string()
     }
 
@@ -816,7 +834,7 @@ impl Running {
         let start = start_page::start_url(
             self.bookmarks.items(),
             &status,
-            &self.data_dir_display(),
+            &self.data_dir_label(),
             &self.prefs.search_url,
         );
         match Url::parse(&start) {
@@ -1290,7 +1308,7 @@ impl Running {
         let start = start_page::start_url(
             self.bookmarks.items(),
             &status,
-            &self.data_dir_display(),
+            &self.data_dir_label(),
             &self.prefs.search_url,
         );
         match Url::parse(&start) {

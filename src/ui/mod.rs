@@ -374,14 +374,32 @@ pub fn toolbar(
                         - 16.0)
                         .max(80.0);
                     let address_id = Id::new(ADDRESS_ID);
-                    let edit = TextEdit::singleline(&mut state.address_text)
-                        .id(address_id)
-                        .hint_text("Пошук або адреса")
-                        .desired_width(edit_width)
-                        .font(FontId::proportional(14.5))
-                        .text_color(theme::TEXT)
-                        .margin(Margin::symmetric(12, 8));
-                    let response = ui.add(edit);
+                    let address_focused =
+                        state.focus_address || ui.memory(|memory| memory.has_focus(address_id));
+                    // Soft fill with a quiet hairline when idle; only a gentle
+                    // accent appears while the address bar is focused.
+                    let address_frame = Frame::new()
+                        .fill(theme::SURFACE)
+                        .corner_radius(CornerRadius::same(10))
+                        .stroke(if address_focused {
+                            Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.6))
+                        } else {
+                            Stroke::new(1.0_f32, theme::BORDER.gamma_multiply(0.55))
+                        });
+                    let shown = address_frame.show(ui, |ui| {
+                        ui.add(
+                            TextEdit::singleline(&mut state.address_text)
+                                .id(address_id)
+                                .hint_text("Пошук або адреса")
+                                .desired_width(edit_width)
+                                .font(FontId::proportional(14.5))
+                                .text_color(theme::TEXT)
+                                .frame(Frame::NONE)
+                                .margin(Margin::symmetric(14, 8)),
+                        )
+                    });
+                    let response = shown.inner;
+                    let address_rect = shown.response.rect;
 
                     if state.focus_address {
                         state.focus_address = false;
@@ -549,13 +567,13 @@ pub fn toolbar(
                         && !state.suggestions.is_empty()
                     {
                         popup_open = true;
-                        let width = response.rect.width().max(380.0);
+                        let width = address_rect.width().max(380.0);
                         let mut clicked: Option<String> = None;
                         Area::new(Id::new("dockie_suggestions"))
                             .order(Order::Foreground)
                             .fixed_pos(egui::pos2(
-                                response.rect.left(),
-                                response.rect.bottom() + 5.0,
+                                address_rect.left(),
+                                address_rect.bottom() + 5.0,
                             ))
                             .constrain(true)
                             .show(ui.ctx(), |ui| {
