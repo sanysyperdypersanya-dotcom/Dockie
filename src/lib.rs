@@ -5,6 +5,7 @@ pub mod address_input;
 pub mod bookmarks;
 pub mod command;
 pub mod cookies;
+pub mod datetime;
 pub mod history;
 pub mod prefs;
 pub mod session;
@@ -25,6 +26,22 @@ pub(crate) fn write_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> 
     let json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, json)?;
+    if let Err(error) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Writes plain text atomically (temporary file next to `path`, then rename).
+pub(crate) fn write_text_atomic(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp = path.with_extension("txt.tmp");
+    fs::write(&tmp, text)?;
     if let Err(error) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(error);

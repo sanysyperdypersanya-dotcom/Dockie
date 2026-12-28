@@ -668,51 +668,66 @@ fn container_tab(
         rect.left() + pad_left + dot + gap,
         rect.center().y - galley.size().y / 2.0,
     );
+    let text_right = if is_active || response.hovered() {
+        rect.right() - close_w - pad_right - 2.0
+    } else {
+        rect.right() - 6.0
+    };
     let text_clip = Rect::from_min_max(
         egui::pos2(text_pos.x, rect.top()),
-        egui::pos2(rect.right() - close_w - pad_right - 2.0, rect.bottom()),
+        egui::pos2(text_right, rect.bottom()),
     );
     painter
         .with_clip_rect(text_clip)
         .galley(text_pos, galley, text_color);
 
     // Close button ("×" drawn with two strokes so it is crisp at any DPI).
+    // Shown on the active tab and on hover only, like Zen / modern browsers.
+    let show_close = is_active || response.hovered();
     let close_center = egui::pos2(rect.right() - pad_right - close_w / 2.0, rect.center().y);
-    let close_rect = Rect::from_center_size(close_center, Vec2::splat(close_w));
-    let close = ui.interact(close_rect, response.id.with("close"), Sense::click());
-    let close = close.on_hover_text("Закрити вкладку (Ctrl+W)");
-    if close.hovered() || close.is_pointer_button_down_on() {
-        ui.painter()
-            .rect_filled(close_rect, CornerRadius::same(5), theme::BORDER);
-    }
-    let cross_color = if close.hovered() {
-        theme::TEXT
+    let close = if show_close {
+        let close_rect = Rect::from_center_size(close_center, Vec2::splat(close_w));
+        let close = ui.interact(close_rect, response.id.with("close"), Sense::click());
+        let close = close.on_hover_text("Закрити вкладку (Ctrl+W)");
+        if close.hovered() || close.is_pointer_button_down_on() {
+            ui.painter()
+                .rect_filled(close_rect, CornerRadius::same(5), theme::BORDER);
+        }
+        let cross_color = if close.hovered() {
+            theme::TEXT
+        } else {
+            theme::MUTED
+        };
+        let s = 3.2;
+        let stroke = Stroke::new(1.5_f32, cross_color);
+        ui.painter().line_segment(
+            [
+                close_center + Vec2::new(-s, -s),
+                close_center + Vec2::new(s, s),
+            ],
+            stroke,
+        );
+        ui.painter().line_segment(
+            [
+                close_center + Vec2::new(-s, s),
+                close_center + Vec2::new(s, -s),
+            ],
+            stroke,
+        );
+        Some(close)
     } else {
-        theme::MUTED
+        None
     };
-    let s = 3.2;
-    let stroke = Stroke::new(1.5_f32, cross_color);
-    ui.painter().line_segment(
-        [
-            close_center + Vec2::new(-s, -s),
-            close_center + Vec2::new(s, s),
-        ],
-        stroke,
-    );
-    ui.painter().line_segment(
-        [
-            close_center + Vec2::new(-s, s),
-            close_center + Vec2::new(s, -s),
-        ],
-        stroke,
-    );
 
     if response.drag_started() {
         drag.item = Some(DockDragItem::Tab(tab.id));
     }
 
     // Clicks.
-    if close.clicked() || close.middle_clicked() || response.middle_clicked() {
+    let close_clicked = close
+        .as_ref()
+        .is_some_and(|close| close.clicked() || close.middle_clicked());
+    if close_clicked || response.middle_clicked() {
         actions.push(UiAction::CloseTab(tab.id));
     } else if response.clicked() {
         if is_active {

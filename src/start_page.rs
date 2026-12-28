@@ -69,9 +69,39 @@ pub fn images_section_html(bookmarks: &[Bookmark]) -> String {
     )
 }
 
+/// JSON string literal of a search template, safe to embed inside a `<script>`
+/// block (`<` becomes `\u003c`, so a template can never close the script tag).
+pub fn search_template_js(search_url: &str) -> String {
+    serde_json::to_string(search_url)
+        .unwrap_or_else(|_| "\"\"".to_string())
+        .replace('<', "\\u003c")
+}
+
+/// The inline script that turns the start page search form into a redirect to
+/// `window.__dockieSearchTemplate` (updated live when the engine changes).
+fn search_script(search_url: &str) -> String {
+    let literal = search_template_js(search_url);
+    format!(
+        "<script>window.__dockieSearchTemplate = {literal};\
+(function(){{var form=document.getElementById('c-search');if(!form){{return;}}\
+form.addEventListener('submit',function(event){{event.preventDefault();\
+var input=form.querySelector('input[name=q]');\
+var query=input?input.value.trim():'';if(!query){{return;}}\
+var template=window.__dockieSearchTemplate||'https://duckduckgo.com/?q={{query}}';\
+location.href=String(template).replace('{{query}}',encodeURIComponent(query));}});}})();</script>"
+    )
+}
+
 /// Builds the `data:text/html;charset=utf-8,...` URL of the start page.
-pub fn start_url(bookmarks: &[Bookmark], _status: &StartStatus, data_dir: &str) -> String {
+/// `search_url` is the configured search template (`{query}` placeholder).
+pub fn start_url(
+    bookmarks: &[Bookmark],
+    _status: &StartStatus,
+    data_dir: &str,
+    search_url: &str,
+) -> String {
     let images_section = images_section_html(bookmarks);
+    let script = search_script(search_url);
 
     let html = format!(
         "<!doctype html>\
@@ -128,7 +158,7 @@ border:1px solid var(--border);border-radius:4px;padding:1px 6px}}\
 <main>\
 <section class=\"launch\">\
 <h1>Нова вкладка</h1>\
-<form class=\"search\" action=\"https://duckduckgo.com/\" method=\"get\">\
+<form class=\"search\" id=\"c-search\" action=\"#\" method=\"get\">\
 <input type=\"search\" name=\"q\" placeholder=\"Пошук або адреса\" autocomplete=\"off\" autofocus>\
 <button type=\"submit\">Знайти</button></form>\
 </section>\
@@ -137,9 +167,10 @@ border:1px solid var(--border);border-radius:4px;padding:1px 6px}}\
 <span>Дані зберігаються лише локально: <code>{data_dir}</code></span>\
 <span>Команда <code>volume</code> у палітрі <span class=\"kbd\">Ctrl+K</span></span>\
 </footer>\
-</main></body></html>",
+</main>__SEARCH_SCRIPT__</body></html>",
         data_dir = escape_html(data_dir),
     );
+    let html = html.replace("__SEARCH_SCRIPT__", &script);
 
     format!("{START_PREFIX};charset=utf-8,{}", percent_encode(&html))
 }
@@ -205,12 +236,24 @@ mod tests {
     #[test]
     fn start_url_contains_search_status_and_images() {
         let status = StartStatus { running: 1, paused: 0 };
-        let url = start_url(&[], &status, r"C:\Users\Test\AppData\Roaming\Dockie");
+        let default_search = "https://duckduckgo.com/?q={query}";
+        let url = start_url(
+            &[],
+            &status,
+            r"C:\Users\Test\AppData\Roaming\Dockie",
+            default_search,
+        );
         assert!(is_start_url(&url));
         let html = url.split_once(',').unwrap().1;
         let decoded = percent_decode(html);
+        assert!(decoded.contains("id=\"c-search\""));
         assert!(decoded.contains("name=\"q\""));
-        assert!(decoded.contains("https://duckduckgo.com/"));
+        assert!(decoded.contains(&format!(
+            "window.__dockieSearchTemplate = \"{default_search}\""
+        )));
+        assert!(decoded.contains("addEventListener('submit'"));
+        assert!(decoded.contains("encodeURIComponent(query)"));
+        assert!(!decoded.contains("action=\"https://duckduckgo.com/\""));
         assert!(!decoded.contains("1 вкладка працює"));
         assert!(!decoded.contains("status-row"));
         assert!(!decoded.contains("tagline"));
@@ -233,12 +276,32 @@ mod tests {
         }];
         let paused = StartStatus { running: 2, paused: 1 };
         let decoded = percent_decode(
-            start_url(&bookmarks, &paused, r"C:\Data").split_once(',').unwrap().1,
+            start_url(&bookmarks, &paused, r"C:\Data", default_search)
+                .split_once(',')
+                .unwrap()
+                .1,
         );
         assert!(decoded.contains("href=\"https://example.com/?a=1&amp;b=2\" target=\"_blank\""));
         assert!(decoded.contains(">A &amp; B &lt;test&gt;</span>"));
         assert!(!decoded.contains("2 вкладки працюють"));
         assert!(!decoded.contains("1 на паузі"));
+    }
+
+    #[test]
+    fn start_url_embeds_configured_search_engine_safely() {
+        let status = StartStatus { running: 1, paused: 0 };
+        let template = "https://example.org/find?q={query}&x=</script>";
+        let decoded = percent_decode(
+            start_url(&[], &status, r"C:\Data", template)
+                .split_once(',')
+                .unwrap()
+                .1,
+        );
+        // The raw `</script>` from the template must be escaped inside the JS literal.
+        assert_eq!(decoded.matches("</script>").count(), 1);
+        assert!(decoded.contains("x=\\u003c/script>"));
+        assert!(decoded.contains("https://example.org/find?q={query}"));
+        assert!(decoded.contains("window.__dockieSearchTemplate = "));
     }
 
     #[test]
@@ -249,7 +312,12 @@ mod tests {
             added_at: 1,
         }];
         let status = StartStatus { running: 3, paused: 1 };
-        let start = start_url(&bookmarks, &status, r"C:\Users\Тест\AppData\Roaming\Dockie");
+        let start = start_url(
+            &bookmarks,
+            &status,
+            r"C:\Users\Тест\AppData\Roaming\Dockie",
+            "https://duckduckgo.com/?q={query}",
+        );
         let parsed = url::Url::parse(&start).expect("start page URL must parse");
         assert!(is_start_url(parsed.as_str()));
     }

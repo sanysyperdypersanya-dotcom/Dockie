@@ -4,14 +4,15 @@
 
 pub mod dialogs;
 pub mod dock;
+pub mod pages;
 pub mod palette;
 pub mod theme;
 
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::text_edit::TextEditState;
 use egui::{
-    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Order,
-    Panel, Rect, Response, Sense, Shape, Stroke, TextEdit, Ui, Vec2,
+    Align, Align2, Area, Button, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin,
+    Order, Panel, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2,
 };
 use dockie::address_input::{self, Suggestion};
 use dockie::bookmarks::Bookmarks;
@@ -109,6 +110,8 @@ pub enum UiAction {
     Navigate(String),
     ActivateTab(u64),
     CloseTab(u64),
+    /// Open a new tab (start page) inside the active container folder.
+    NewTab,
     /// Open a new tab inside the given container folder.
     NewTabIn(u64),
     /// Create a new empty container folder under Ship.
@@ -134,6 +137,20 @@ pub enum UiAction {
     ClosePalette,
     /// A command confirmed in the palette.
     PaletteCommand(Command),
+    /// Collapse or show the Ship sidebar.
+    ToggleSidebar,
+    /// Open a fresh tab with a built-in local page (history / settings).
+    OpenInternal(pages::InternalPage),
+    /// Open the local data directory in the OS file manager.
+    OpenDataDir,
+    /// Settings changes (saved to prefs.json right away).
+    SetSearchUrl(String),
+    SetRestoreSession(bool),
+    SetSaveHistory(bool),
+    SetMultiprocess(bool),
+    /// History actions from the History/Settings pages.
+    ClearHistory,
+    OpenHistoryFile,
 }
 
 pub fn truncate_with_ellipsis(input: &str, max_chars: usize) -> String {
@@ -147,11 +164,13 @@ pub fn truncate_with_ellipsis(input: &str, max_chars: usize) -> String {
 
 #[derive(Clone, Copy)]
 enum ToolbarIcon {
+    Sidebar,
     Back,
     Forward,
     Reload,
     Star(bool),
     Terminal,
+    Menu,
 }
 
 fn toolbar_icon_button(
@@ -238,6 +257,25 @@ fn toolbar_icon_button(
                 color,
             );
         },
+        ToolbarIcon::Sidebar => {
+            let outline = Rect::from_center_size(center, Vec2::new(14.0, 12.0));
+            painter.rect_stroke(
+                outline,
+                CornerRadius::same(3),
+                Stroke::new(1.3_f32, color),
+                StrokeKind::Inside,
+            );
+            let bar = Rect::from_min_max(
+                egui::pos2(outline.left() + 1.5, outline.top() + 1.5),
+                egui::pos2(outline.left() + 5.0, outline.bottom() - 1.5),
+            );
+            painter.rect_filled(bar, CornerRadius::same(1), color.gamma_multiply(0.85));
+        },
+        ToolbarIcon::Menu => {
+            for dy in [-4.5_f32, 0.0, 4.5] {
+                painter.circle_filled(center + Vec2::new(0.0, dy), 1.5, color);
+            }
+        },
     }
     if enabled {
         response.on_hover_text(hint)
@@ -252,6 +290,7 @@ fn toolbar_icon_button(
 pub fn toolbar(
     ui: &mut Ui,
     state: &mut UiState,
+    sidebar_collapsed: bool,
     can_go_back: bool,
     can_go_forward: bool,
     bookmarked: bool,
@@ -289,6 +328,21 @@ pub fn toolbar(
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
 
+                    let sidebar = toolbar_icon_button(
+                        ui,
+                        true,
+                        false,
+                        if sidebar_collapsed {
+                            "Показати бічну панель"
+                        } else {
+                            "Згорнути бічну панель"
+                        },
+                        ToolbarIcon::Sidebar,
+                    );
+                    if sidebar.clicked() {
+                        actions.push(UiAction::ToggleSidebar);
+                    }
+
                     let back =
                         toolbar_icon_button(ui, can_go_back, false, "Назад (Alt+←)", ToolbarIcon::Back);
                     if back.clicked() {
@@ -312,8 +366,13 @@ pub fn toolbar(
 
                     let terminal_width = 32.0;
                     let star_width = 32.0;
-                    let edit_width =
-                        (ui.available_width() - star_width - terminal_width - 12.0).max(80.0);
+                    let menu_width = 32.0;
+                    let edit_width = (ui.available_width()
+                        - star_width
+                        - terminal_width
+                        - menu_width
+                        - 16.0)
+                        .max(80.0);
                     let address_id = Id::new(ADDRESS_ID);
                     let edit = TextEdit::singleline(&mut state.address_text)
                         .id(address_id)
@@ -390,6 +449,38 @@ pub fn toolbar(
                             UiAction::OpenPalette
                         });
                     }
+
+                    // Browser menu (⋮): new tab, history, settings, local data.
+                    let menu = toolbar_icon_button(ui, true, false, "Меню браузера", ToolbarIcon::Menu);
+                    egui::Popup::menu(&menu).show(|ui| {
+                        ui.set_min_width(224.0);
+                        if ui
+                            .add(Button::new("Нова вкладка").shortcut_text("Ctrl+T"))
+                            .clicked()
+                        {
+                            actions.push(UiAction::NewTab);
+                            ui.close();
+                        }
+                        if ui
+                            .add(Button::new("Історія").shortcut_text("Ctrl+H"))
+                            .clicked()
+                        {
+                            actions.push(UiAction::OpenInternal(pages::InternalPage::History));
+                            ui.close();
+                        }
+                        if ui
+                            .add(Button::new("Налаштування").shortcut_text("Ctrl+,"))
+                            .clicked()
+                        {
+                            actions.push(UiAction::OpenInternal(pages::InternalPage::Settings));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Відкрити теку даних").clicked() {
+                            actions.push(UiAction::OpenDataDir);
+                            ui.close();
+                        }
+                    });
 
                     // Keys while the address bar is being edited.
                     let (enter, down, up, escape) = ui.input(|i| {

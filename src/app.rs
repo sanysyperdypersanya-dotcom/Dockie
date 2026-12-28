@@ -19,8 +19,8 @@ use servo::{
 use dockie::address_input;
 use dockie::bookmarks::Bookmarks;
 use dockie::command::Command as PaletteCommand;
-use dockie::history::{self, History};
-use dockie::prefs::Prefs;
+use dockie::history::{self, History, HISTORY_FILE};
+use dockie::prefs::{normalize_search_template, Prefs};
 use dockie::session::{SessionContainer, SessionState, SessionTab};
 use dockie::tabs::TabList;
 use url::Url;
@@ -41,6 +41,7 @@ use crate::engine::{Delegate, EngineEvent, EventQueue};
 use crate::keymap;
 use crate::start_page;
 use crate::ui::dialogs::{self, DialogEntry, DialogKind};
+use crate::ui::pages::{self, InternalPage, PagesState};
 use crate::ui::{self, InputMode, UiAction, UiState};
 
 /// Events sent to the winit event loop from other threads.
@@ -327,6 +328,8 @@ struct Running {
     dirty_pages: HashSet<u64>,
     dialogs: Vec<DialogEntry>,
     ui: UiState,
+    /// State of the built-in local pages (history search, settings draft).
+    pages: PagesState,
     modifiers: ModifiersState,
     cursor_physical: Option<PhysicalPosition<f64>>,
     cursor_over_page: bool,
@@ -431,8 +434,9 @@ impl Running {
 
         let now = unix_now();
         cookies_bridge::restore(&servo, &data_dir, now);
-        let history = History::load_from(&data_dir.join("history.json"));
+        let history = History::load_from(&data_dir.join(HISTORY_FILE));
         let bookmarks = Bookmarks::load_from(&data_dir.join("bookmarks.json"));
+        let pages = PagesState::new(&prefs);
 
         let mut running = Running {
             servo,
@@ -450,6 +454,7 @@ impl Running {
             dirty_pages: HashSet::new(),
             dialogs: Vec::new(),
             ui: UiState::default(),
+            pages,
             modifiers: ModifiersState::empty(),
             cursor_physical: None,
             cursor_over_page: false,
@@ -462,10 +467,11 @@ impl Running {
         };
 
         // Each address given on the command line opens in its own tab. With
-        // no addresses the previous session (session.json) is restored, and
-        // when there is none the browser starts with the start page.
+        // no addresses the previous session (session.json) is restored unless
+        // the "open start page on launch" setting is selected; otherwise the
+        // browser starts with the start page.
         if initial_urls.is_empty() {
-            if !running.restore_session() {
+            if !running.prefs.restore_session || !running.restore_session() {
                 running.open_new_tab();
             }
         } else {
@@ -598,7 +604,10 @@ impl Running {
                 self.tabs.set_title(tab_id, &title);
                 if self.tabs.active_id() == Some(tab_id) {
                     let url = self.tab_url(tab_id);
-                    if history::is_web_url(&url) && self.history.update_title(&url, &title) {
+                    if self.prefs.save_history
+                        && history::is_web_url(&url)
+                        && self.history.update_title(&url, &title)
+                    {
                         self.save_history();
                     }
                     self.update_window_title();
@@ -724,7 +733,39 @@ impl Running {
             || self.ui.renaming_container.is_some()
             || self.has_active_dialog()
             || self.active_is_paused()
+            || self.active_internal_page().is_some()
             || egui::Popup::is_any_open(&self.gui.egui_ctx)
+    }
+
+    /// The built-in page (`dockie://history` / `dockie://settings`) a tab shows.
+    fn tab_internal_page(&self, tab_id: u64) -> Option<InternalPage> {
+        self.tabs
+            .get(tab_id)
+            .and_then(|tab| pages::internal_page(&tab.url))
+    }
+
+    fn active_internal_page(&self) -> Option<InternalPage> {
+        self.tabs.active_id().and_then(|id| self.tab_internal_page(id))
+    }
+
+    /// Opens a new tab with a built-in local page (no WebView).
+    fn open_internal_tab(&mut self, page: InternalPage) -> Option<u64> {
+        self.open_internal_tab_in(None, page)
+    }
+
+    fn open_internal_tab_in(&mut self, container: Option<u64>, page: InternalPage) -> Option<u64> {
+        let tab_id = match container {
+            Some(container_id) => self.tabs.open_in(container_id, page.title(), page.url())?,
+            None => self.tabs.open(page.title(), page.url()),
+        };
+        self.pages.reset_view(&self.prefs);
+        self.activate_tab(tab_id);
+        Some(tab_id)
+    }
+
+    /// Adds an internal tab to a folder without activating it (session restore).
+    fn create_internal_tab_in(&mut self, container_id: u64, page: InternalPage) -> Option<u64> {
+        self.tabs.open_in(container_id, page.title(), page.url())
     }
 
     /// True when the active container is on pause (`docker pause`).
@@ -772,7 +813,12 @@ impl Running {
 
     fn open_new_tab_in(&mut self, container: Option<u64>) -> Option<u64> {
         let status = self.start_status(1);
-        let start = start_page::start_url(self.bookmarks.items(), &status, &self.data_dir_display());
+        let start = start_page::start_url(
+            self.bookmarks.items(),
+            &status,
+            &self.data_dir_display(),
+            &self.prefs.search_url,
+        );
         match Url::parse(&start) {
             Ok(url) => self.open_tab_in(container, url, "Нова вкладка"),
             Err(error) => {
@@ -787,6 +833,9 @@ impl Running {
     }
 
     fn open_tab_in(&mut self, container: Option<u64>, url: Url, title: &str) -> Option<u64> {
+        if let Some(page) = pages::internal_page(url.as_str()) {
+            return self.open_internal_tab_in(container, page);
+        }
         let pixels_per_point = self.window.scale_factor() as f32;
         // The internal start page has no address of its own; ordinary URLs are
         // known right away (so the address bar, session and duplicate work
@@ -1025,7 +1074,10 @@ impl Running {
         self.ui.address_dirty = false;
         self.servo.network_manager().clear_cache();
         self.sync_visibility();
-        if self.tab_is_start_page(tab_id) {
+        if self.tab_internal_page(tab_id).is_some() {
+            // Rebuild the built-in page from the current prefs/history.
+            self.pages.reset_view(&self.prefs);
+        } else if self.tab_is_start_page(tab_id) {
             if let (Some(url), Some(webview)) =
                 (self.fresh_start_url(), self.webviews.get(&tab_id))
             {
@@ -1059,6 +1111,10 @@ impl Running {
         if url.is_empty() {
             // The start page has no URL of its own: duplicate it as a new tab.
             self.open_new_tab_in(container);
+            return;
+        }
+        if let Some(page) = pages::internal_page(&url) {
+            self.open_internal_tab_in(container, page);
             return;
         }
         let title = if tab.title.is_empty() {
@@ -1151,6 +1207,8 @@ impl Running {
             for item in &saved_container.tabs {
                 let tab_id = if item.url.is_empty() {
                     self.open_new_tab_in(Some(container_id))
+                } else if let Some(page) = pages::internal_page(&item.url) {
+                    self.create_internal_tab_in(container_id, page)
                 } else {
                     match Url::parse(&item.url) {
                         Ok(url) => self.open_tab_in(Some(container_id), url, "Завантаження…"),
@@ -1198,13 +1256,15 @@ impl Running {
         let running_label = start_page::containers_label(status.running);
         let paused_text = start_page::paused_label(status.paused);
         let images_html = start_page::images_section_html(self.bookmarks.items());
+        let template_js = start_page::search_template_js(&self.prefs.search_url);
         let running_js = serde_json::to_string(&running_label).unwrap_or_default();
         let paused_js = serde_json::to_string(&paused_text).unwrap_or_default();
         let images_js = serde_json::to_string(&images_html).unwrap_or_default();
         let display = if status.paused > 0 { "'inline-flex'" } else { "'none'" };
         let script = format!(
-            "(function(){{var c=document.getElementById('c-count');if(!c){{return;}}\
-             c.textContent={running_js};var p=document.getElementById('c-paused');if(p){{p.textContent={paused_js};}}\
+            "(function(){{window.__dockieSearchTemplate={template_js};\
+             var c=document.getElementById('c-count');if(c){{c.textContent={running_js};}}\
+             var p=document.getElementById('c-paused');if(p){{p.textContent={paused_js};}}\
              var w=document.getElementById('c-paused-wrap');if(w){{w.style.display={display};}}\
              var s=document.getElementById('c-images');if(s){{s.innerHTML={images_js};}}}})()"
         );
@@ -1227,7 +1287,12 @@ impl Running {
     /// A freshly built start page URL for the current tabs and saved images.
     fn fresh_start_url(&self) -> Option<Url> {
         let status = self.start_status(0);
-        let start = start_page::start_url(self.bookmarks.items(), &status, &self.data_dir_display());
+        let start = start_page::start_url(
+            self.bookmarks.items(),
+            &status,
+            &self.data_dir_display(),
+            &self.prefs.search_url,
+        );
         match Url::parse(&start) {
             Ok(url) => Some(url),
             Err(error) => {
@@ -1268,6 +1333,7 @@ impl Running {
         self.ui.palette.open = false;
         self.ui.palette.error = None;
         self.ui.palette.input.clear();
+        self.gui.egui_ctx.memory_mut(|memory| memory.stop_text_input());
         self.enter_page_mode();
         self.window.request_redraw();
     }
@@ -1276,6 +1342,7 @@ impl Running {
         self.ui.palette.open = false;
         self.ui.palette.error = None;
         self.ui.palette.input.clear();
+        self.gui.egui_ctx.memory_mut(|memory| memory.stop_text_input());
         match command {
             PaletteCommand::Run(query) => {
                 let resolved = address_input::resolve(&query, &self.prefs.search_url);
@@ -1297,6 +1364,22 @@ impl Running {
             PaletteCommand::Volume => {
                 self.open_data_dir();
                 self.enter_page_mode();
+            },
+            PaletteCommand::History => {
+                self.open_internal_tab(InternalPage::History);
+            },
+            PaletteCommand::Settings => {
+                self.open_internal_tab(InternalPage::Settings);
+            },
+            PaletteCommand::Pause => {
+                if let Some(tab_id) = self.tabs.active_id() {
+                    self.pause_tab(tab_id);
+                }
+            },
+            PaletteCommand::Resume => {
+                if let Some(tab_id) = self.tabs.active_id() {
+                    self.resume_tab(tab_id);
+                }
             },
         }
         self.window.request_redraw();
@@ -1333,13 +1416,22 @@ impl Running {
         }
     }
 
+    fn save_prefs(&self) {
+        if let Err(error) = self.prefs.save_to(&self.data_dir.join("prefs.json")) {
+            log::warn!("could not save prefs: {error}");
+        }
+    }
+
     fn save_history(&self) {
-        if let Err(error) = self.history.save_to(&self.data_dir.join("history.json")) {
+        if let Err(error) = self.history.save_to(&self.data_dir.join(HISTORY_FILE)) {
             log::warn!("could not save history: {error}");
         }
     }
 
     fn record_history_for(&mut self, tab_id: u64) {
+        if !self.prefs.save_history {
+            return;
+        }
         let Some(webview) = self.webviews.get(&tab_id) else {
             return;
         };
@@ -1353,10 +1445,7 @@ impl Running {
         let title = webview.page_title().unwrap_or_default();
         let now = unix_now() as u64;
         if self.history.record(&url, &title, now) {
-            let path = self.data_dir.join("history.json");
-            if let Err(error) = self.history.save_to(&path) {
-                log::warn!("could not save history: {error}");
-            }
+            self.save_history();
         }
     }
 
@@ -1369,7 +1458,7 @@ impl Running {
         if let Err(error) = self.prefs.save_to(&prefs_path) {
             log::warn!("could not save prefs: {error}");
         }
-        if let Err(error) = self.history.save_to(&self.data_dir.join("history.json")) {
+        if let Err(error) = self.history.save_to(&self.data_dir.join(HISTORY_FILE)) {
             log::warn!("could not save history: {error}");
         }
         if let Err(error) = self.bookmarks.save_to(&self.data_dir.join("bookmarks.json")) {
@@ -1389,7 +1478,11 @@ impl Running {
         self.ui.suggestions.clear();
         self.ui.suggestion_index = None;
         self.ui.suggestions_open = false;
-        self.gui.egui_ctx.memory_mut(|memory| memory.stop_text_input());
+        // Internal pages use egui text fields of their own: leaving the address
+        // bar by clicking one of them must not steal the keyboard focus back.
+        if self.active_internal_page().is_none() {
+            self.gui.egui_ctx.memory_mut(|memory| memory.stop_text_input());
+        }
         let focused = !self.active_is_paused();
         if let Some(webview) = self.active_webview() {
             webview.set_focused(focused);
@@ -1452,22 +1545,72 @@ impl Running {
         let Some(tab_id) = self.tabs.active_id() else {
             return;
         };
-        let Ok(url) = Url::parse(url_str) else {
-            log::warn!("cannot open {url_str:?}: not a valid URL");
-            return;
-        };
+        let trimmed = url_str.trim();
+        let lower = trimmed.to_ascii_lowercase();
         self.resume_active_if_paused();
-        self.ui.address_text = url.to_string();
         self.ui.address_dirty = false;
         self.ui.suggestions.clear();
         self.ui.suggestion_index = None;
         self.ui.suggestions_open = false;
         self.ui.input_mode = InputMode::Page;
         self.gui.egui_ctx.memory_mut(|memory| memory.stop_text_input());
-        if let Some(webview) = self.webviews.get(&tab_id) {
-            webview.set_focused(true);
-            webview.load(url);
+
+        if let Some(page) = pages::internal_page(&lower) {
+            // Turn the current tab into a built-in page: its WebView is no
+            // longer needed.
+            let removed = self.webviews.remove(&tab_id);
+            self.dirty_pages.remove(&tab_id);
+            self.dialogs.retain(|dialog| dialog.tab_id != tab_id);
+            self.tabs.set_title(tab_id, page.title());
+            self.tabs.set_url(tab_id, page.url());
+            self.pages.reset_view(&self.prefs);
+            self.ui.address_text = page.url().to_string();
+            self.ui.synced_url = page.url().to_string();
+            self.sync_visibility();
+            self.update_window_title();
+            self.refresh_start_pages();
+            self.save_session();
+            self.window.request_redraw();
+            drop(removed);
+            return;
         }
+
+        let Ok(url) = Url::parse(trimmed) else {
+            log::warn!("cannot open {url_str:?}: not a valid URL");
+            return;
+        };
+        if self.webviews.contains_key(&tab_id) {
+            self.ui.address_text = url.to_string();
+            self.ui.synced_url = url.to_string();
+            if let Some(webview) = self.webviews.get(&tab_id) {
+                webview.set_focused(true);
+                webview.load(url);
+            }
+            return;
+        }
+        // Leaving a built-in internal page: create the WebView in this same tab.
+        let pixels_per_point = self.window.scale_factor() as f32;
+        let shown = if start_page::is_start_url(url.as_str()) || url.as_str() == "about:blank" {
+            String::new()
+        } else {
+            url.as_str().to_string()
+        };
+        let webview = WebViewBuilder::new(&self.servo, self.offscreen.clone())
+            .url(url)
+            .hidpi_scale_factor(Scale::new(pixels_per_point))
+            .delegate(self.delegate.clone())
+            .build();
+        self.webviews.insert(tab_id, webview);
+        self.tabs.set_title(tab_id, "Завантаження…");
+        self.tabs.set_url(tab_id, shown.clone());
+        self.ui.address_text = shown.clone();
+        self.ui.synced_url = shown;
+        self.dirty_pages.insert(tab_id);
+        self.sync_visibility();
+        self.update_window_title();
+        self.refresh_start_pages();
+        self.save_session();
+        self.window.request_redraw();
     }
 
     fn reload_active(&mut self) {
@@ -1476,6 +1619,11 @@ impl Running {
         let Some(tab_id) = self.tabs.active_id() else {
             return;
         };
+        if self.tab_internal_page(tab_id).is_some() {
+            self.pages.reset_view(&self.prefs);
+            self.window.request_redraw();
+            return;
+        }
         if self.tab_is_start_page(tab_id) {
             // Reloading the built-in dashboard rebuilds it from the current
             // saved images and container counters.
@@ -1520,7 +1668,7 @@ impl Running {
         let Some(tab) = self.tabs.active() else {
             return;
         };
-        if tab.url.is_empty() {
+        if tab.url.is_empty() || pages::internal_page(&tab.url).is_some() {
             return;
         }
         let url = tab.url.clone();
@@ -1538,6 +1686,36 @@ impl Running {
         self.window.request_redraw();
     }
 
+    fn set_search_url(&mut self, url: String) {
+        let Some(template) = normalize_search_template(&url) else {
+            return;
+        };
+        self.prefs.search_url = template.clone();
+        self.pages.sync_search(&template);
+        self.save_prefs();
+        self.refresh_start_pages();
+        self.window.request_redraw();
+    }
+
+    /// Opens `history.txt` in the default text editor.
+    fn open_history_file(&mut self) {
+        self.save_history();
+        let path = self.data_dir.join(HISTORY_FILE);
+        let result = if cfg!(target_os = "windows") {
+            std::process::Command::new("cmd")
+                .args(["/C", "start", "", &path.to_string_lossy()])
+                .spawn()
+        } else if cfg!(target_os = "macos") {
+            std::process::Command::new("open").arg(&path).spawn()
+        } else {
+            std::process::Command::new("xdg-open").arg(&path).spawn()
+        };
+        match result {
+            Ok(_) => log::info!("opened history file {}", path.display()),
+            Err(error) => log::warn!("could not open history file {}: {error}", path.display()),
+        }
+    }
+
     fn handle_action(&mut self, action: UiAction) {
         match action {
             UiAction::Back => self.go_back(),
@@ -1546,9 +1724,44 @@ impl Running {
             UiAction::Navigate(url) => self.navigate_active(&url),
             UiAction::ActivateTab(tab_id) => self.activate_tab(tab_id),
             UiAction::CloseTab(tab_id) => self.close_tab(tab_id),
+            UiAction::NewTab => {
+                self.open_new_tab();
+            },
             UiAction::NewTabIn(container_id) => {
                 self.open_new_tab_in(Some(container_id));
             },
+            UiAction::ToggleSidebar => {
+                self.prefs.sidebar_collapsed = !self.prefs.sidebar_collapsed;
+                self.save_prefs();
+                self.window.request_redraw();
+            },
+            UiAction::OpenInternal(page) => {
+                self.open_internal_tab(page);
+            },
+            UiAction::OpenDataDir => self.open_data_dir(),
+            UiAction::SetSearchUrl(url) => self.set_search_url(url),
+            UiAction::SetRestoreSession(value) => {
+                self.prefs.restore_session = value;
+                self.save_prefs();
+                self.window.request_redraw();
+            },
+            UiAction::SetSaveHistory(value) => {
+                self.prefs.save_history = value;
+                self.save_prefs();
+                self.window.request_redraw();
+            },
+            UiAction::SetMultiprocess(value) => {
+                self.prefs.multiprocess = value;
+                self.save_prefs();
+                self.window.request_redraw();
+            },
+            UiAction::ClearHistory => {
+                self.history.clear();
+                self.pages.confirm_clear_history = false;
+                self.save_history();
+                self.window.request_redraw();
+            },
+            UiAction::OpenHistoryFile => self.open_history_file(),
             UiAction::NewContainer => self.new_container(),
             UiAction::RenameContainer(container_id, name) => {
                 self.rename_container(container_id, name);
@@ -1596,7 +1809,8 @@ impl Running {
         let can_go_back = active_webview.is_some_and(|webview| webview.can_go_back());
         let can_go_forward = active_webview.is_some_and(|webview| webview.can_go_forward());
         let current_url = self.tabs.get(active_tab).map(|tab| tab.url.clone()).unwrap_or_default();
-        let can_bookmark = !current_url.is_empty();
+        let internal = pages::internal_page(&current_url);
+        let can_bookmark = !current_url.is_empty() && internal.is_none();
         let bookmarked = can_bookmark && self.bookmarks.contains(&current_url);
 
         let mut actions: Vec<UiAction> = Vec::new();
@@ -1616,14 +1830,17 @@ impl Running {
                 dialogs,
                 dirty_pages,
                 paused_tabs,
+                pages: pages_state,
+                data_dir,
                 ..
             } = self;
 
             gui.run(window, |ui_root| {
-                // Toolbar + tab strip.
+                // Toolbar + sidebar.
                 let suggestions_open = ui::toolbar(
                     ui_root,
                     ui,
+                    prefs.sidebar_collapsed,
                     can_go_back,
                     can_go_forward,
                     bookmarked,
@@ -1634,20 +1851,57 @@ impl Running {
                     &mut actions,
                 );
                 ui.suggestions_open = suggestions_open;
-                ui::tab_strip(
-                    ui_root,
-                    tabs,
-                    Some(active_tab),
-                    paused_tabs,
-                    &mut ui.renaming_container,
-                    &mut ui.dock_drag,
-                    &mut actions,
-                );
+                if !prefs.sidebar_collapsed {
+                    ui::tab_strip(
+                        ui_root,
+                        tabs,
+                        Some(active_tab),
+                        paused_tabs,
+                        &mut ui.renaming_container,
+                        &mut ui.dock_drag,
+                        &mut actions,
+                    );
+                }
 
                 // The rest of the window is the page.
                 let page_rect = ui_root.available_rect_before_wrap();
-                egui::CentralPanel::no_frame().show_inside(ui_root, |_ui| {});
                 ui.page_rect = page_rect;
+                let active_paused = paused_tabs.contains(&active_tab);
+                egui::CentralPanel::no_frame().show_inside(ui_root, |ui| {
+                    if let Some(page) = internal {
+                        egui::Frame::new().fill(ui::theme::BG).show(ui, |ui| {
+                            ui.set_min_size(ui.available_size());
+                            if active_paused {
+                                let title = tabs
+                                    .get(active_tab)
+                                    .map(|tab| tab.title.as_str())
+                                    .unwrap_or_else(|| page.title());
+                                pages::show_paused(ui, active_tab, title, &mut actions);
+                            } else {
+                                match page {
+                                    InternalPage::History => pages::show_history(
+                                        ui,
+                                        history,
+                                        prefs.save_history,
+                                        pages_state,
+                                        &mut actions,
+                                    ),
+                                    InternalPage::Settings => {
+                                        let data_dir_text = data_dir.display().to_string();
+                                        pages::show_settings(
+                                            ui,
+                                            prefs,
+                                            &data_dir_text,
+                                            history.len(),
+                                            pages_state,
+                                            &mut actions,
+                                        );
+                                    },
+                                }
+                            }
+                        });
+                    }
+                });
 
                 // Keep the active webview (and the shared offscreen
                 // framebuffer) at the size of the page area.
@@ -1706,22 +1960,27 @@ impl Running {
                     &mut actions,
                 );
 
-                // Blit the painted page under the panels and dialogs.
-                if let Some(render_to_parent) = offscreen.render_to_parent_callback() {
-                    ui_root
-                        .ctx()
-                        .layer_painter(egui::LayerId::background())
-                        .add(egui::PaintCallback {
-                            rect: page_rect,
-                            callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
-                                let clip = info.viewport_in_pixels();
-                                let rect_in_parent = euclid::Rect::new(
-                                    Point2D::new(clip.left_px, clip.from_bottom_px),
-                                    Size2D::new(clip.width_px, clip.height_px),
-                                );
-                                render_to_parent(painter.gl(), rect_in_parent);
-                            })),
-                        });
+                // Blit the painted page under the panels and dialogs. Built-in
+                // internal pages are drawn by egui instead of the WebView.
+                if internal.is_none() {
+                    if let Some(render_to_parent) = offscreen.render_to_parent_callback() {
+                        ui_root
+                            .ctx()
+                            .layer_painter(egui::LayerId::background())
+                            .add(egui::PaintCallback {
+                                rect: page_rect,
+                                callback: Arc::new(egui_glow::CallbackFn::new(
+                                    move |info, painter| {
+                                        let clip = info.viewport_in_pixels();
+                                        let rect_in_parent = euclid::Rect::new(
+                                            Point2D::new(clip.left_px, clip.from_bottom_px),
+                                            Size2D::new(clip.width_px, clip.height_px),
+                                        );
+                                        render_to_parent(painter.gl(), rect_in_parent);
+                                    },
+                                )),
+                            });
+                    }
                 }
             });
         }
@@ -1897,6 +2156,14 @@ impl Running {
         match code {
             KeyCode::KeyK if !shift && !alt => {
                 self.open_palette();
+                true
+            },
+            KeyCode::KeyH if !shift && !alt => {
+                self.open_internal_tab(InternalPage::History);
+                true
+            },
+            KeyCode::Comma if !shift && !alt => {
+                self.open_internal_tab(InternalPage::Settings);
                 true
             },
             KeyCode::KeyT if !shift && !alt => {
@@ -2089,6 +2356,9 @@ impl Running {
     }
 
     fn on_keyboard_input(&mut self, event: &KeyEvent) {
+        if self.active_internal_page().is_some() {
+            return;
+        }
         if !page_keyboard_enabled(
             self.ui.input_mode,
             self.has_active_dialog(),

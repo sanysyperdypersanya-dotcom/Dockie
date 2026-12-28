@@ -1,5 +1,6 @@
 //! Command palette (`Ctrl+K`): a lightweight terminal-style prompt that runs
-//! simple Docker-flavoured commands (`run`, `restart`, `rm`, `new`, `volume`).
+//! simple Docker-flavoured commands (`run`, `restart`, `rm`, `new`, `pause`,
+//! `resume`, `history`, `settings`, `volume`).
 
 use egui::{
     Align, Area, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Order, RichText,
@@ -75,7 +76,7 @@ pub fn command_palette(
                         .font(FontId::monospace(15.0))
                         .text_color(theme::TEXT)
                         .hint_text(
-                            RichText::new("run <адреса або запит> · restart · rm · new")
+                            RichText::new("run <адреса або запит> · restart · rm · history · settings")
                                 .font(FontId::monospace(13.5))
                                 .color(theme::MUTED),
                         );
@@ -190,5 +191,9 @@ fn describe(command: &Command, search_url: &str) -> String {
         Command::Remove => "закрити активну вкладку".to_string(),
         Command::New => "нова порожня вкладка".to_string(),
         Command::Volume => "відкрити теку локальних даних у провіднику".to_string(),
+        Command::History => "відкрити локальну історію".to_string(),
+        Command::Settings => "відкрити налаштування браузера".to_string(),
+        Command::Pause => "призупинити активну вкладку".to_string(),
+        Command::Resume => "продовжити активну вкладку".to_string(),
     }
 }

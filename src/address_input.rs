@@ -18,6 +18,7 @@ pub fn resolve(input: &str, search_url: &str) -> String {
         || lower.starts_with("https://")
         || lower.starts_with("file://")
         || lower.starts_with("about:")
+        || lower.starts_with("dockie://")
     {
         return input.to_string();
     }
@@ -208,6 +209,8 @@ mod tests {
         assert_eq!(resolve("  https://example.com  ", DDG), "https://example.com");
         assert_eq!(resolve("file:///C:/notes/a.html", DDG), "file:///C:/notes/a.html");
         assert_eq!(resolve("about:blank", DDG), "about:blank");
+        assert_eq!(resolve("dockie://history", DDG), "dockie://history");
+        assert_eq!(resolve("dockie://settings", DDG), "dockie://settings");
         assert_eq!(resolve("HTTPS://Example.com", DDG), "HTTPS://Example.com");
     }
 
