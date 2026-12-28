@@ -42,15 +42,20 @@ pub struct BlockerShared {
     pub blocker: AdBlocker,
     pub blocked_by_webview: HashMap<WebViewId, u64>,
     pub blocked_total: u64,
+    pub rule_count: usize,
+    pub filters_warning: Option<String>,
 }
 
 impl BlockerShared {
     pub fn new(data_dir: &Path, enabled: bool) -> Self {
-        let (blocker, _warning) = AdBlocker::load(data_dir, enabled);
+        let (blocker, filters_warning) = AdBlocker::load(data_dir, enabled);
+        let rule_count = blocker.rule_count();
         Self {
             blocker,
             blocked_by_webview: HashMap::new(),
             blocked_total: 0,
+            rule_count,
+            filters_warning,
         }
     }
 
@@ -60,8 +65,14 @@ impl BlockerShared {
 
     pub fn reload(&mut self, data_dir: &Path) {
         let enabled = self.blocker.enabled();
-        let (blocker, _warning) = AdBlocker::load(data_dir, enabled);
+        let (blocker, filters_warning) = AdBlocker::load(data_dir, enabled);
+        self.rule_count = blocker.rule_count();
+        self.filters_warning = filters_warning;
         self.blocker = blocker;
+    }
+
+    pub fn blocked_for(&self, id: WebViewId) -> u64 {
+        self.blocked_by_webview.get(&id).copied().unwrap_or(0)
     }
 }
 
@@ -125,6 +136,7 @@ impl WebViewDelegate for Delegate {
             }
         };
         if blocked {
+            log::debug!("adblock: blocked {url}");
             self.queue.push(EngineEvent::BlockedChanged(webview.id()));
             load.intercept(WebResourceResponse::new(url)).cancel();
         } else if changed {

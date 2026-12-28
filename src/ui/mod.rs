@@ -13,7 +13,8 @@ use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::text_edit::TextEditState;
 use egui::{
     Align, Align2, Area, Button, Color32, CornerRadius, FontId, Frame, Id, Key, LayerId, Layout,
-    Margin, Order, Panel, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2,
+    Margin, Order, Panel, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit,
+    Ui, Vec2,
 };
 use dockie::address_input::{self, Suggestion};
 use dockie::bookmarks::Bookmarks;
@@ -54,6 +55,17 @@ pub struct DockDrag {
     pub item: Option<DockDragItem>,
 }
 
+/// Data shown by the toolbar shield popup and the ad-block settings card.
+#[derive(Clone, Debug, Default)]
+pub struct ShieldUi {
+    pub enabled: bool,
+    pub blocked_page: u64,
+    pub blocked_total: u64,
+    pub rule_count: usize,
+    pub warning: Option<String>,
+    pub site: String,
+}
+
 pub struct UiState {
     pub address_text: String,
     /// The tab URL the address bar was last synchronised with. When the tab
@@ -81,6 +93,8 @@ pub struct UiState {
     pub renaming_container: Option<ContainerRename>,
     /// Tab or folder currently being dragged.
     pub dock_drag: DockDrag,
+    /// Whether the toolbar shield popup is open.
+    pub shield_open: bool,
 }
 
 impl Default for UiState {
@@ -88,6 +102,7 @@ impl Default for UiState {
         Self {
             renaming_container: None,
             dock_drag: DockDrag::default(),
+            shield_open: false,
             address_text: String::new(),
             synced_url: String::new(),
             address_dirty: false,
@@ -255,6 +270,7 @@ enum ToolbarIcon {
     Back,
     Forward,
     Reload,
+    Shield,
     Star(bool),
     Terminal,
     Menu,
@@ -314,6 +330,21 @@ fn toolbar_icon_button(
             let wing = start - tangent * 4.0;
             painter.line_segment([start, wing + normal * 2.4], stroke);
             painter.line_segment([start, wing - normal * 2.4], stroke);
+        },
+        ToolbarIcon::Shield => {
+            let points = vec![
+                point(0.0, -7.0),
+                point(6.0, -4.8),
+                point(6.0, 0.8),
+                point(4.2, 4.4),
+                point(0.0, 7.0),
+                point(-4.2, 4.4),
+                point(-6.0, 0.8),
+                point(-6.0, -4.8),
+            ];
+            painter.add(Shape::closed_line(points, Stroke::new(1.4_f32, color)));
+            painter.line_segment([point(-2.3, 0.0), point(-0.6, 1.8)], stroke);
+            painter.line_segment([point(-0.6, 1.8), point(2.7, -1.6)], stroke);
         },
         ToolbarIcon::Star(filled) => {
             let mut points = Vec::with_capacity(10);
@@ -385,6 +416,7 @@ pub fn toolbar(
     bookmarks: &Bookmarks,
     history: &History,
     search_url: &str,
+    shield: &ShieldUi,
     actions: &mut Vec<UiAction>,
 ) -> bool {
     let frame = Frame::new()
@@ -450,6 +482,136 @@ pub fn toolbar(
                     if reload.clicked() {
                         actions.push(UiAction::Reload);
                     }
+
+                    let shield_hint = if !shield.enabled {
+                        "Блокування реклами вимкнено".to_string()
+                    } else if shield.blocked_page > 0 {
+                        format!(
+                            "Блокування реклами: {} на цій сторінці",
+                            shield.blocked_page
+                        )
+                    } else {
+                        "Блокування реклами".to_string()
+                    };
+                    let shield_button = toolbar_icon_button(
+                        ui,
+                        true,
+                        state.shield_open,
+                        &shield_hint,
+                        ToolbarIcon::Shield,
+                    );
+                    if shield_button.clicked() {
+                        state.shield_open = !state.shield_open;
+                    }
+                    if shield.blocked_page > 0 {
+                        let badge_center = egui::pos2(
+                            shield_button.rect.right() - 6.0,
+                            shield_button.rect.top() + 7.0,
+                        );
+                        let badge_text = if shield.blocked_page > 99 {
+                            "99+".to_string()
+                        } else {
+                            shield.blocked_page.to_string()
+                        };
+                        let galley = ui.painter().layout_no_wrap(
+                            badge_text,
+                            FontId::monospace(8.0),
+                            theme::BG_DEEP,
+                        );
+                        let radius = 6.0_f32.max(galley.size().x / 2.0 + 2.0);
+                        ui.painter()
+                            .circle_filled(badge_center, radius, theme::ACCENT);
+                        ui.painter().galley(
+                            egui::pos2(
+                                badge_center.x - galley.size().x / 2.0,
+                                badge_center.y - galley.size().y / 2.0,
+                            ),
+                            galley,
+                            theme::BG_DEEP,
+                        );
+                    }
+                    let mut shield_popup_open = state.shield_open;
+                    let mut shield_close_popup = false;
+                    egui::Popup::from_response(&shield_button)
+                        .open_bool(&mut shield_popup_open)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .gap(6.0)
+                        .width(320.0)
+                        .frame(
+                            Frame::new()
+                                .fill(theme::SURFACE)
+                                .stroke(Stroke::new(1.0_f32, theme::BORDER))
+                                .corner_radius(CornerRadius::same(12))
+                                .inner_margin(Margin::same(14))
+                                .shadow(egui::Shadow {
+                                    offset: [0, 12],
+                                    blur: 32,
+                                    spread: 0,
+                                    color: Color32::from_black_alpha(120),
+                                }),
+                        )
+                        .show(|ui| {
+                            ui.set_width(292.0);
+                            ui.spacing_mut().item_spacing.y = 8.0;
+                            let site = if shield.site.is_empty() {
+                                "Нова вкладка"
+                            } else {
+                                shield.site.as_str()
+                            };
+                            ui.label(RichText::new(site).size(15.0).color(theme::TEXT));
+                            let mut enabled = shield.enabled;
+                            if ui
+                                .checkbox(
+                                    &mut enabled,
+                                    RichText::new("Блокувати рекламу і стеження").size(13.0),
+                                )
+                                .changed()
+                            {
+                                actions.push(UiAction::SetAdblockEnabled(enabled));
+                            }
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} заблоковано стеження, рекламу та інше",
+                                    shield.blocked_page
+                                ))
+                                .size(15.5)
+                                .color(theme::TEXT),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "Правил: {} (вбудовані + filters.txt)",
+                                    shield.rule_count
+                                ))
+                                .size(11.5)
+                                .color(theme::MUTED),
+                            );
+                            if let Some(warning) = &shield.warning {
+                                ui.label(
+                                    RichText::new(warning).size(11.5).color(theme::DANGER),
+                                );
+                            }
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button(RichText::new("Відкрити filters.txt").size(12.0))
+                                    .clicked()
+                                {
+                                    actions.push(UiAction::OpenFiltersFile);
+                                    shield_close_popup = true;
+                                }
+                                if ui
+                                    .button(RichText::new("Перевантажити фільтри").size(12.0))
+                                    .clicked()
+                                {
+                                    actions.push(UiAction::ReloadFilters);
+                                    shield_close_popup = true;
+                                }
+                            });
+                        });
+                    if shield_close_popup {
+                        shield_popup_open = false;
+                    }
+                    state.shield_open = shield_popup_open;
 
                     let terminal_width = 32.0;
                     let star_width = 32.0;

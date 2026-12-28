@@ -2037,6 +2037,30 @@ impl Running {
         let internal = pages::internal_page(&current_url);
         let can_bookmark = !current_url.is_empty() && internal.is_none();
         let bookmarked = can_bookmark && self.bookmarks.contains(&current_url);
+        let shield = {
+            let shared = self.blocker.borrow();
+            let blocked_page = self
+                .webviews
+                .get(&active_tab)
+                .map(|webview| shared.blocked_for(webview.id()))
+                .unwrap_or(0);
+            let site = if current_url.is_empty() {
+                "Нова вкладка".to_string()
+            } else {
+                Url::parse(&current_url)
+                    .ok()
+                    .and_then(|url| url.host_str().map(|host| host.to_string()))
+                    .unwrap_or_else(|| current_url.clone())
+            };
+            ui::ShieldUi {
+                enabled: self.prefs.adblock_enabled,
+                blocked_page,
+                blocked_total: shared.blocked_total,
+                rule_count: shared.rule_count,
+                warning: shared.filters_warning.clone(),
+                site,
+            }
+        };
 
         let mut actions: Vec<UiAction> = Vec::new();
         let mut select_choice: Option<Vec<usize>> = None;
@@ -2082,6 +2106,7 @@ impl Running {
                     bookmarks,
                     history,
                     &prefs.search_url,
+                    &shield,
                     &mut actions,
                 );
                 ui.suggestions_open = suggestions_open;
@@ -2125,6 +2150,7 @@ impl Running {
                                             prefs,
                                             &data_dir_text,
                                             history.len(),
+                                            &shield,
                                             pages_state,
                                             &mut actions,
                                         );

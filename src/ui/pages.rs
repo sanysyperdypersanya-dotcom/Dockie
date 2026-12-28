@@ -10,7 +10,7 @@ use dockie::datetime;
 use dockie::history::{History, HistoryEntry};
 use dockie::prefs::{self, Prefs};
 
-use super::{theme, UiAction};
+use super::{theme, ShieldUi, UiAction};
 
 pub const HISTORY_URL: &str = "dockie://history";
 pub const SETTINGS_URL: &str = "dockie://settings";
@@ -419,6 +419,7 @@ pub fn show_settings(
     prefs: &Prefs,
     data_dir: &str,
     history_count: usize,
+    shield: &ShieldUi,
     state: &mut PagesState,
     actions: &mut Vec<UiAction>,
 ) {
@@ -561,6 +562,39 @@ pub fn show_settings(
                         }
                     });
                     clear_history_confirm(ui, state, actions);
+                });
+
+                // --- Ad blocking ---
+                card(ui, |ui| {
+                    card_title(ui, "Блокування реклами");
+                    let mut adblock = prefs.adblock_enabled;
+                    if ui
+                        .checkbox(
+                            &mut adblock,
+                            RichText::new("Блокувати рекламу і стеження").size(13.5),
+                        )
+                        .changed()
+                    {
+                        actions.push(UiAction::SetAdblockEnabled(adblock));
+                    }
+                    hint(
+                        ui,
+                        &format!(
+                            "Заблоковано за сесію: {}. Правил: {} (вбудовані + filters.txt).",
+                            shield.blocked_total, shield.rule_count
+                        ),
+                    );
+                    if let Some(warning) = &shield.warning {
+                        ui.label(RichText::new(warning).size(11.5).color(theme::DANGER));
+                    }
+                    ui.horizontal(|ui| {
+                        if secondary_button(ui, "Відкрити filters.txt", true).clicked() {
+                            actions.push(UiAction::OpenFiltersFile);
+                        }
+                        if secondary_button(ui, "Перевантажити фільтри", true).clicked() {
+                            actions.push(UiAction::ReloadFilters);
+                        }
+                    });
                 });
 
                 // --- Performance ---
