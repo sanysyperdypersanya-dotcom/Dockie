@@ -13,8 +13,9 @@ use euclid::{Point2D, Scale, Size2D};
 use servo::{
     DevicePoint, EventLoopWaker, InputEvent, LoadStatus, MouseButton as ServoMouseButton,
     MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
-    OffscreenRenderingContext, Opts, Preferences, RenderingContext, Servo, ServoBuilder, WebView,
-    WebViewBuilder, WebViewId, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
+    OffscreenRenderingContext, Opts, Preferences, RenderingContext, Servo, ServoBuilder,
+    UserContentManager, UserScript, WebView, WebViewBuilder, WebViewId, WheelDelta, WheelEvent,
+    WheelMode, WindowRenderingContext,
 };
 use dockie::address_input;
 use dockie::bookmarks::Bookmarks;
@@ -36,6 +37,7 @@ use winit::keyboard::{
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{Window, WindowId};
 
+use crate::compat;
 use crate::cookies_bridge;
 use crate::engine::{Delegate, EngineEvent, EventQueue};
 use crate::keymap;
@@ -366,6 +368,8 @@ impl ApplicationHandler<UserEvent> for App {
 /// dropping: `window` must be dropped after the GL contexts and egui.
 struct Running {
     servo: Servo,
+    /// User scripts shared by every WebView (site compatibility shims).
+    user_content: Rc<UserContentManager>,
     delegate: Rc<Delegate>,
     events: EventQueue,
     gui: EguiGlow,
@@ -485,6 +489,11 @@ impl Running {
         servo.setup_logging();
         log::info!("Dockie starting, data dir: {}", data_dir.display());
 
+        let user_content = Rc::new(UserContentManager::new(&servo));
+        user_content.add_script(Rc::new(UserScript::from(
+            compat::GOOGLE_CONTAINER_QUERY_SCRIPT,
+        )));
+
         let events = EventQueue::default();
         let delegate = Delegate::new(events.clone());
 
@@ -496,6 +505,7 @@ impl Running {
 
         let mut running = Running {
             servo,
+            user_content,
             delegate,
             events,
             gui,
@@ -706,6 +716,7 @@ impl Running {
                     .builder(self.offscreen.clone())
                     .hidpi_scale_factor(Scale::new(pixels_per_point))
                     .delegate(self.delegate.clone())
+                    .user_content_manager(self.user_content.clone())
                     .build();
                 let tab_id = self.tabs.open("Нова вкладка", "");
                 self.webviews.insert(tab_id, webview);
@@ -923,6 +934,7 @@ impl Running {
             .url(url)
             .hidpi_scale_factor(Scale::new(pixels_per_point))
             .delegate(self.delegate.clone())
+            .user_content_manager(self.user_content.clone())
             .build();
         let tab_id = match container {
             Some(container_id) => self.tabs.open_in(container_id, title, shown)?,
@@ -1673,6 +1685,7 @@ impl Running {
             .url(url)
             .hidpi_scale_factor(Scale::new(pixels_per_point))
             .delegate(self.delegate.clone())
+            .user_content_manager(self.user_content.clone())
             .build();
         self.webviews.insert(tab_id, webview);
         self.tabs.set_title(tab_id, "Завантаження…");

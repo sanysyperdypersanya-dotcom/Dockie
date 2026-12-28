@@ -7,6 +7,7 @@
 #![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
 mod app;
+mod compat;
 mod cookies_bridge;
 mod engine;
 mod keymap;
@@ -16,6 +17,14 @@ mod ui;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // Servo 0.9 ships Stylo with `:has()` and `:nth-child(... of ...)`
+    // disabled by default, while modern sites rely on them. Enable them
+    // before any stylesheet is parsed. (`@container` rules are not compiled
+    // into Servo's Stylo build at all; Google's are translated to `@media`
+    // by the user script in `compat.rs`.)
+    stylo_static_prefs::set_pref!("layout.css.has-selector.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.nth-child-of.enabled", true);
+
     let args: Vec<String> = std::env::args().collect();
 
     // Servo starts each page process by running this same executable again.
