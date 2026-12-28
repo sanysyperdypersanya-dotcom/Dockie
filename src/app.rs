@@ -21,7 +21,7 @@ use dockie::bookmarks::Bookmarks;
 use dockie::command::Command as PaletteCommand;
 use dockie::history::{self, History};
 use dockie::prefs::Prefs;
-use dockie::session::{SessionState, SessionTab};
+use dockie::session::{SessionContainer, SessionState, SessionTab};
 use dockie::tabs::TabList;
 use url::Url;
 use winit::application::ApplicationHandler;
@@ -746,10 +746,14 @@ impl Running {
 
     /// Spawns a new container tab with the local start page (the dashboard).
     fn open_new_tab(&mut self) -> Option<u64> {
+        self.open_new_tab_in(None)
+    }
+
+    fn open_new_tab_in(&mut self, container: Option<u64>) -> Option<u64> {
         let status = self.start_status(1);
         let start = start_page::start_url(self.bookmarks.items(), &status, &self.data_dir_display());
         match Url::parse(&start) {
-            Ok(url) => self.open_tab(url, "Нова вкладка"),
+            Ok(url) => self.open_tab_in(container, url, "Нова вкладка"),
             Err(error) => {
                 log::error!("start page URL is invalid: {error}");
                 None
@@ -758,6 +762,10 @@ impl Running {
     }
 
     fn open_tab(&mut self, url: Url, title: &str) -> Option<u64> {
+        self.open_tab_in(None, url, title)
+    }
+
+    fn open_tab_in(&mut self, container: Option<u64>, url: Url, title: &str) -> Option<u64> {
         let pixels_per_point = self.window.scale_factor() as f32;
         // The internal start page has no address of its own; ordinary URLs are
         // known right away (so the address bar, session and duplicate work
@@ -772,7 +780,10 @@ impl Running {
             .hidpi_scale_factor(Scale::new(pixels_per_point))
             .delegate(self.delegate.clone())
             .build();
-        let tab_id = self.tabs.open(title, shown);
+        let tab_id = match container {
+            Some(container_id) => self.tabs.open_in(container_id, title, shown)?,
+            None => self.tabs.open(title, shown),
+        };
         self.webviews.insert(tab_id, webview);
         self.dirty_pages.insert(tab_id);
         self.activate_tab(tab_id);
@@ -823,33 +834,90 @@ impl Running {
         self.paused_tabs.remove(&tab_id);
         self.dialogs.retain(|dialog| dialog.tab_id != tab_id);
         match self.tabs.active_id() {
-            Some(active) => {
-                self.ui.input_mode = InputMode::Page;
-                self.ui.address_dirty = false;
-                self.ui.focus_address = false;
-                self.ui.suggestions.clear();
-                self.ui.suggestion_index = None;
-                self.ui.suggestions_open = false;
-                self.ui.palette.open = false;
-                self.ui.palette.error = None;
-                let url = self.tab_url(active);
-                self.ui.address_text = url.clone();
-                self.ui.synced_url = url;
-                self.cursor_over_page = false;
-                self.gui.egui_ctx.memory_mut(|memory| memory.stop_text_input());
-                self.sync_visibility();
-                self.dirty_pages.insert(active);
-                self.update_window_title();
-                self.refresh_start_pages();
-                self.save_session();
-                self.window.request_redraw();
-            },
+            Some(_) => self.after_active_tab_changed(),
             None => {
                 self.save_session();
                 self.exit_requested = true;
             },
         }
         drop(removed);
+    }
+
+    fn after_active_tab_changed(&mut self) {
+        let Some(active) = self.tabs.active_id() else {
+            self.save_session();
+            return;
+        };
+        self.ui.input_mode = InputMode::Page;
+        self.ui.address_dirty = false;
+        self.ui.focus_address = false;
+        self.ui.suggestions.clear();
+        self.ui.suggestion_index = None;
+        self.ui.suggestions_open = false;
+        self.ui.palette.open = false;
+        self.ui.palette.error = None;
+        let url = self.tab_url(active);
+        self.ui.address_text = url.clone();
+        self.ui.synced_url = url;
+        self.cursor_over_page = false;
+        self.gui.egui_ctx.memory_mut(|memory| memory.stop_text_input());
+        self.sync_visibility();
+        self.dirty_pages.insert(active);
+        self.update_window_title();
+        self.refresh_start_pages();
+        self.save_session();
+        self.window.request_redraw();
+    }
+
+    // ------------------------------------------------------------------
+    // Container folders (the Ship sidebar tree)
+    // ------------------------------------------------------------------
+
+    fn new_container(&mut self) {
+        self.tabs.create_container("Нова папка");
+        self.save_session();
+        self.window.request_redraw();
+    }
+
+    fn toggle_container(&mut self, container_id: u64) {
+        if self.tabs.toggle_container(container_id).is_some() {
+            self.save_session();
+            self.window.request_redraw();
+        }
+    }
+
+    fn rename_container(&mut self, container_id: u64, name: String) {
+        self.tabs.rename_container(container_id, name);
+        self.ui.renaming_container = None;
+        self.save_session();
+        self.window.request_redraw();
+    }
+
+    fn move_tab_to_container(&mut self, tab_id: u64, container_id: u64) {
+        if self.tabs.move_tab(tab_id, container_id) {
+            self.save_session();
+            self.window.request_redraw();
+        }
+    }
+
+    fn delete_container(&mut self, container_id: u64) {
+        let Some(removed) = self.tabs.remove_container(container_id) else {
+            return;
+        };
+        for tab_id in removed {
+            let webview = self.webviews.remove(&tab_id);
+            self.dirty_pages.remove(&tab_id);
+            self.paused_tabs.remove(&tab_id);
+            self.dialogs.retain(|dialog| dialog.tab_id != tab_id);
+            drop(webview);
+        }
+        if self.tabs.active_id().is_some() {
+            self.after_active_tab_changed();
+        } else {
+            self.open_new_tab();
+        }
+        self.save_session();
+        self.window.request_redraw();
     }
 
     // ------------------------------------------------------------------
@@ -950,10 +1018,11 @@ impl Running {
         let Some(tab) = self.tabs.get(tab_id) else {
             return;
         };
+        let container = self.tabs.container_of(tab_id);
         let url = tab.url.clone();
         if url.is_empty() {
             // The start page has no URL of its own: duplicate it as a new tab.
-            self.open_new_tab();
+            self.open_new_tab_in(container);
             return;
         }
         let title = if tab.title.is_empty() {
@@ -963,11 +1032,11 @@ impl Running {
         };
         match Url::parse(&url) {
             Ok(parsed) => {
-                self.open_tab(parsed, &title);
+                self.open_tab_in(container, parsed, &title);
             },
             Err(error) => {
                 log::warn!("cannot duplicate {url:?}: {error}");
-                self.open_new_tab();
+                self.open_new_tab_in(container);
             },
         }
     }
@@ -997,16 +1066,26 @@ impl Running {
     // ------------------------------------------------------------------
 
     fn save_session(&self) {
+        let containers = self
+            .tabs
+            .containers()
+            .iter()
+            .map(|container| SessionContainer {
+                name: container.name.clone(),
+                collapsed: container.collapsed,
+                tabs: self
+                    .tabs
+                    .tabs_in(container.id)
+                    .map(|tab| SessionTab {
+                        url: tab.url.clone(),
+                        paused: self.paused_tabs.contains(&tab.id),
+                    })
+                    .collect(),
+            })
+            .collect();
         let session = SessionState {
-            tabs: self
-                .tabs
-                .tabs()
-                .iter()
-                .map(|tab| SessionTab {
-                    url: tab.url.clone(),
-                    paused: self.paused_tabs.contains(&tab.id),
-                })
-                .collect(),
+            containers,
+            tabs: Vec::new(),
             active: self.tabs.active_index().unwrap_or(0),
         };
         if let Err(error) = session.save_to(&self.data_dir.join("session.json")) {
@@ -1014,31 +1093,40 @@ impl Running {
         }
     }
 
-    /// Restores the containers of the previous run. Returns false when there
-    /// is no saved session (first start).
+    /// Restores the container folders and tabs of the previous run. Returns
+    /// false when there is no saved session (first start).
     fn restore_session(&mut self) -> bool {
         let session = SessionState::load_from(&self.data_dir.join("session.json"));
-        if session.tabs.is_empty() {
+        if session.is_empty() {
             return false;
         }
         let mut opened: Vec<(u64, bool)> = Vec::new();
-        for item in &session.tabs {
-            let tab_id = if item.url.is_empty() {
-                self.open_new_tab()
-            } else {
-                match Url::parse(&item.url) {
-                    Ok(url) => self.open_tab(url, "Завантаження…"),
-                    Err(error) => {
-                        log::warn!("skipping saved address {:?}: {error}", item.url);
-                        None
-                    },
+        for saved_container in &session.containers {
+            let container_id = self.tabs.create_container(&saved_container.name);
+            if saved_container.collapsed {
+                self.tabs.set_container_collapsed(container_id, true);
+            }
+            for item in &saved_container.tabs {
+                let tab_id = if item.url.is_empty() {
+                    self.open_new_tab_in(Some(container_id))
+                } else {
+                    match Url::parse(&item.url) {
+                        Ok(url) => self.open_tab_in(Some(container_id), url, "Завантаження…"),
+                        Err(error) => {
+                            log::warn!("skipping saved address {:?}: {error}", item.url);
+                            None
+                        },
+                    }
+                };
+                if let Some(id) = tab_id {
+                    if item.paused {
+                        self.paused_tabs.insert(id);
+                    }
+                    opened.push((id, item.paused));
                 }
-            };
-            if let Some(id) = tab_id {
-                if item.paused {
-                    self.paused_tabs.insert(id);
-                }
-                opened.push((id, item.paused));
+            }
+            if saved_container.collapsed {
+                self.tabs.set_container_collapsed(container_id, true);
             }
         }
         if opened.is_empty() {
@@ -1415,6 +1503,18 @@ impl Running {
             UiAction::CloseTab(tab_id) => self.close_tab(tab_id),
             UiAction::NewTab => {
                 self.open_new_tab();
+            },
+            UiAction::NewTabIn(container_id) => {
+                self.open_new_tab_in(Some(container_id));
+            },
+            UiAction::NewContainer => self.new_container(),
+            UiAction::RenameContainer(container_id, name) => {
+                self.rename_container(container_id, name);
+            },
+            UiAction::DeleteContainer(container_id) => self.delete_container(container_id),
+            UiAction::ToggleContainer(container_id) => self.toggle_container(container_id),
+            UiAction::MoveTab(tab_id, container_id) => {
+                self.move_tab_to_container(tab_id, container_id);
             },
             UiAction::ToggleBookmark => self.toggle_bookmark(),
             UiAction::FocusPage => self.enter_page_mode(),

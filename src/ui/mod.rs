@@ -33,6 +33,13 @@ pub enum InputMode {
     Address,
 }
 
+#[derive(Clone, Debug)]
+pub struct ContainerRename {
+    pub container_id: u64,
+    pub text: String,
+    pub focus: bool,
+}
+
 pub struct UiState {
     pub address_text: String,
     /// The tab URL the address bar was last synchronised with. When the tab
@@ -58,11 +65,14 @@ pub struct UiState {
     pub dock_active: Option<u64>,
     /// Page area in egui points, as laid out in the last drawn frame.
     pub page_rect: Rect,
+    /// Folder being renamed inline in the sidebar.
+    pub renaming_container: Option<ContainerRename>,
 }
 
 impl Default for UiState {
     fn default() -> Self {
         Self {
+            renaming_container: None,
             address_text: String::new(),
             synced_url: String::new(),
             address_dirty: false,
@@ -90,6 +100,14 @@ pub enum UiAction {
     ActivateTab(u64),
     CloseTab(u64),
     NewTab,
+    /// Open a new tab inside the given container folder.
+    NewTabIn(u64),
+    /// Create a new empty container folder under Ship.
+    NewContainer,
+    RenameContainer(u64, String),
+    DeleteContainer(u64),
+    ToggleContainer(u64),
+    MoveTab(u64, u64),
     ToggleBookmark,
     /// Put keyboard focus back on the page (the address bar was left empty-handed).
     FocusPage,
