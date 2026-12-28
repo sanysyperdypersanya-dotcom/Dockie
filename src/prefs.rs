@@ -28,6 +28,8 @@ pub struct Prefs {
     pub save_history: bool,
     /// The Ship sidebar is collapsed (hidden behind the toolbar toggle).
     pub sidebar_collapsed: bool,
+    /// Block ad/tracker subresource requests using the local filter list.
+    pub adblock_enabled: bool,
 }
 
 impl Default for Prefs {
@@ -38,6 +40,7 @@ impl Default for Prefs {
             restore_session: true,
             save_history: true,
             sidebar_collapsed: false,
+            adblock_enabled: true,
         }
     }
 }
@@ -85,6 +88,7 @@ mod tests {
         assert!(prefs.restore_session);
         assert!(prefs.save_history);
         assert!(!prefs.sidebar_collapsed);
+        assert!(prefs.adblock_enabled);
     }
 
     #[test]
@@ -108,6 +112,20 @@ mod tests {
         assert!(prefs.restore_session);
         assert!(prefs.save_history);
         assert!(!prefs.sidebar_collapsed);
+        assert!(prefs.adblock_enabled);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn old_prefs_without_adblock_field_enable_adblock_by_default() {
+        let dir = crate::test_dir("prefs-old-no-adblock");
+        let path = dir.join("prefs.json");
+        std::fs::write(
+            &path,
+            r#"{"search_url":"https://duckduckgo.com/?q={query}","multiprocess":false,"restore_session":true,"save_history":true,"sidebar_collapsed":false}"#,
+        )
+        .unwrap();
+        assert!(Prefs::load_from(&path).adblock_enabled);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -133,6 +151,7 @@ mod tests {
             restore_session: false,
             save_history: false,
             sidebar_collapsed: true,
+            adblock_enabled: false,
         };
         prefs.save_to(&path).unwrap();
         assert_eq!(Prefs::load_from(&path), prefs);

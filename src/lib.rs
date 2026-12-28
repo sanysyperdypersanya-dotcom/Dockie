@@ -1,6 +1,7 @@
 //! Pure logic of the Dockie browser: no windows, no engine, only data and rules.
 //! Everything here is covered by unit tests (`cargo test --release --lib`).
 
+pub mod adblock;
 pub mod address_input;
 pub mod bookmarks;
 pub mod command;
