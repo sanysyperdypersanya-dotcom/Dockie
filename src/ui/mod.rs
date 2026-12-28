@@ -158,6 +158,10 @@ pub enum UiAction {
     SetRestoreSession(bool),
     SetSaveHistory(bool),
     SetMultiprocess(bool),
+    SetAdblockEnabled(bool),
+    /// Open the local filters.txt in the default editor; reload it.
+    OpenFiltersFile,
+    ReloadFilters,
     /// History actions from the History/Settings pages.
     ClearHistory,
     OpenHistoryFile,

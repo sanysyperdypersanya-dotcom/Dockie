@@ -6,11 +6,14 @@
 //! while the engine is in the middle of a paint or a navigation.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 
+use dockie::adblock::{self, AdBlocker};
 use servo::{
     CreateNewWebViewRequest, EmbedderControl, EmbedderControlId, LoadStatus, NavigationRequest,
-    WebView, WebViewDelegate, WebViewId,
+    WebResourceLoad, WebResourceResponse, WebView, WebViewDelegate, WebViewId,
 };
 use url::Url;
 
@@ -20,6 +23,9 @@ pub enum EngineEvent {
     UrlChanged(WebViewId, Url),
     TitleChanged(WebViewId, Option<String>),
     LoadStatusChanged(WebViewId, LoadStatus),
+    /// Ad/tracker counter changed for `WebViewId` (request blocked or reset on
+    /// a new main-frame document).
+    BlockedChanged(WebViewId),
     /// The page closed itself (for example via `window.close()`).
     Closed(WebViewId),
     Crashed(WebViewId, String),
@@ -29,6 +35,34 @@ pub enum EngineEvent {
     HideControl(WebViewId, EmbedderControlId),
     /// A local link on the built-in start page asked to open the data folder.
     OpenDataDir,
+}
+
+/// Ad-block state shared between the UI/app and Servo callbacks.
+pub struct BlockerShared {
+    pub blocker: AdBlocker,
+    pub blocked_by_webview: HashMap<WebViewId, u64>,
+    pub blocked_total: u64,
+}
+
+impl BlockerShared {
+    pub fn new(data_dir: &Path, enabled: bool) -> Self {
+        let (blocker, _warning) = AdBlocker::load(data_dir, enabled);
+        Self {
+            blocker,
+            blocked_by_webview: HashMap::new(),
+            blocked_total: 0,
+        }
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.blocker.set_enabled(enabled);
+    }
+
+    pub fn reload(&mut self, data_dir: &Path) {
+        let enabled = self.blocker.enabled();
+        let (blocker, _warning) = AdBlocker::load(data_dir, enabled);
+        self.blocker = blocker;
+    }
 }
 
 #[derive(Clone, Default)]
@@ -46,11 +80,12 @@ impl EventQueue {
 
 pub struct Delegate {
     queue: EventQueue,
+    blocker: Rc<RefCell<BlockerShared>>,
 }
 
 impl Delegate {
-    pub fn new(queue: EventQueue) -> Rc<Self> {
-        Rc::new(Self { queue })
+    pub fn new(queue: EventQueue, blocker: Rc<RefCell<BlockerShared>>) -> Rc<Self> {
+        Rc::new(Self { queue, blocker })
     }
 }
 
@@ -64,6 +99,36 @@ impl WebViewDelegate for Delegate {
             self.queue.push(EngineEvent::OpenDataDir);
         } else {
             request.allow();
+        }
+    }
+
+    /// Network-level ad/tracker blocking. Main-frame navigations are never
+    /// blocked; blocked subresources are cancelled (network error).
+    fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
+        let request = load.request();
+        let is_main_frame = request.is_for_main_frame;
+        let url = request.url.clone().into_url();
+        let (blocked, changed) = {
+            let mut shared = self.blocker.borrow_mut();
+            if is_main_frame {
+                let previous = shared
+                    .blocked_by_webview
+                    .insert(webview.id(), 0)
+                    .unwrap_or(0);
+                (false, previous > 0)
+            } else if adblock::should_block_request(&shared.blocker, false, &url) {
+                *shared.blocked_by_webview.entry(webview.id()).or_insert(0) += 1;
+                shared.blocked_total += 1;
+                (true, true)
+            } else {
+                (false, false)
+            }
+        };
+        if blocked {
+            self.queue.push(EngineEvent::BlockedChanged(webview.id()));
+            load.intercept(WebResourceResponse::new(url)).cancel();
+        } else if changed {
+            self.queue.push(EngineEvent::BlockedChanged(webview.id()));
         }
     }
 

@@ -2,6 +2,7 @@
 //! and persistence. Engine callbacks are queued in `engine.rs` and handled in
 //! `pump()`, after `Servo::spin_event_loop()` has returned.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -17,6 +18,7 @@ use servo::{
     UserContentManager, UserScript, WebView, WebViewBuilder, WebViewId, WheelDelta, WheelEvent,
     WheelMode, WindowRenderingContext,
 };
+use dockie::adblock;
 use dockie::address_input;
 use dockie::bookmarks::Bookmarks;
 use dockie::command::Command as PaletteCommand;
@@ -39,7 +41,7 @@ use winit::window::{Window, WindowId};
 
 use crate::compat;
 use crate::cookies_bridge;
-use crate::engine::{Delegate, EngineEvent, EventQueue};
+use crate::engine::{BlockerShared, Delegate, EngineEvent, EventQueue};
 use crate::keymap;
 use crate::start_page;
 use crate::ui::dialogs::{self, DialogEntry, DialogKind};
@@ -380,6 +382,8 @@ struct Running {
     servo: Servo,
     /// User scripts shared by every WebView (site compatibility shims).
     user_content: Rc<UserContentManager>,
+    /// Ad-block rules and counters shared with the engine delegate.
+    blocker: Rc<RefCell<BlockerShared>>,
     delegate: Rc<Delegate>,
     events: EventQueue,
     gui: EguiGlow,
@@ -504,8 +508,12 @@ impl Running {
             compat::GOOGLE_CONTAINER_QUERY_SCRIPT,
         )));
 
+        let blocker = Rc::new(RefCell::new(BlockerShared::new(
+            &data_dir,
+            prefs.adblock_enabled,
+        )));
         let events = EventQueue::default();
-        let delegate = Delegate::new(events.clone());
+        let delegate = Delegate::new(events.clone(), blocker.clone());
 
         let now = unix_now();
         cookies_bridge::restore(&servo, &data_dir, now);
@@ -516,6 +524,7 @@ impl Running {
         let mut running = Running {
             servo,
             user_content,
+            blocker,
             delegate,
             events,
             gui,
@@ -653,6 +662,11 @@ impl Running {
                         self.dirty_pages.insert(tab_id);
                         self.needs_redraw = true;
                     }
+                }
+            },
+            EngineEvent::BlockedChanged(id) => {
+                if self.tab_for_webview(id) == self.tabs.active_id() {
+                    self.needs_redraw = true;
                 }
             },
             EngineEvent::UrlChanged(id, url) => {
@@ -1899,6 +1913,30 @@ impl Running {
         }
     }
 
+    fn set_adblock_enabled(&mut self, enabled: bool) {
+        self.prefs.adblock_enabled = enabled;
+        self.save_prefs();
+        self.blocker.borrow_mut().set_enabled(enabled);
+        self.window.request_redraw();
+    }
+
+    fn open_filters_file(&mut self) {
+        match adblock::ensure_filters_file(&self.data_dir) {
+            Ok(path) => match open_in_default_app(&path) {
+                Ok(()) => log::info!("opened filters file {}", path.display()),
+                Err(error) => {
+                    log::warn!("could not open filters file {}: {error}", path.display())
+                },
+            },
+            Err(error) => log::warn!("could not create filters file: {error}"),
+        }
+    }
+
+    fn reload_filters(&mut self) {
+        self.blocker.borrow_mut().reload(&self.data_dir);
+        self.window.request_redraw();
+    }
+
     fn handle_action(&mut self, action: UiAction) {
         match action {
             UiAction::Back => self.go_back(),
@@ -1935,6 +1973,9 @@ impl Running {
                 self.save_prefs();
                 self.window.request_redraw();
             },
+            UiAction::SetAdblockEnabled(value) => self.set_adblock_enabled(value),
+            UiAction::OpenFiltersFile => self.open_filters_file(),
+            UiAction::ReloadFilters => self.reload_filters(),
             UiAction::ClearHistory => {
                 self.history.clear();
                 self.pages.confirm_clear_history = false;
