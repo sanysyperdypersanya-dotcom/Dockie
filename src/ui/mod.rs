@@ -12,13 +12,14 @@ pub mod theme;
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::text_edit::TextEditState;
 use egui::{
-    Align, Align2, Area, Button, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin,
-    Order, Panel, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2,
+    Align, Align2, Area, Button, Color32, CornerRadius, FontId, Frame, Id, Key, LayerId, Layout,
+    Margin, Order, Panel, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2,
 };
 use dockie::address_input::{self, Suggestion};
 use dockie::bookmarks::Bookmarks;
 use dockie::command::Command;
 use dockie::history::History;
+use dockie::tabs::TabList;
 
 pub use dock::show_sidebar;
 pub use palette::PaletteState;
@@ -39,6 +40,18 @@ pub struct ContainerRename {
     pub container_id: u64,
     pub text: String,
     pub focus: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockDragItem {
+    OpenTab(u64),
+    StoredTab(u64),
+    Container(u64),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DockDrag {
+    pub item: Option<DockDragItem>,
 }
 
 pub struct UiState {
@@ -66,12 +79,15 @@ pub struct UiState {
     pub page_rect: Rect,
     /// Folder being renamed inline in the sidebar.
     pub renaming_container: Option<ContainerRename>,
+    /// Tab or folder currently being dragged.
+    pub dock_drag: DockDrag,
 }
 
 impl Default for UiState {
     fn default() -> Self {
         Self {
             renaming_container: None,
+            dock_drag: DockDrag::default(),
             address_text: String::new(),
             synced_url: String::new(),
             address_dirty: false,
@@ -114,6 +130,10 @@ pub enum UiAction {
     SaveActiveTabTo(u64),
     /// Move a stored tab to another container at a position.
     MoveStoredTab(u64, u64, usize),
+    /// Drag-and-drop: reorder an open tab in the top strip.
+    MoveOpenTab(u64, usize),
+    /// Drag-and-drop: move a folder to a specific index under Ship.
+    MoveContainer(u64, usize),
     ToggleBookmark,
     /// Put keyboard focus back on the page (the address bar was left empty-handed).
     FocusPage,
@@ -150,6 +170,79 @@ pub fn truncate_with_ellipsis(input: &str, max_chars: usize) -> String {
     } else {
         input.to_string()
     }
+}
+
+fn drag_label(title: &str, url: &str) -> String {
+    if !title.is_empty() {
+        title.to_string()
+    } else if !url.is_empty() {
+        url.to_string()
+    } else {
+        "Нова вкладка".to_string()
+    }
+}
+
+/// Draws the small chip that follows the pointer while a tab or folder is
+/// being dragged.
+pub(crate) fn draw_drag_ghost(
+    ui: &Ui,
+    tabs: &TabList,
+    item: DockDragItem,
+    pointer: egui::Pos2,
+) {
+    let (label, accent) = match item {
+        DockDragItem::OpenTab(tab_id) => {
+            let title = tabs
+                .get(tab_id)
+                .map(|tab| drag_label(&tab.title, &tab.url))
+                .unwrap_or_default();
+            (
+                truncate_with_ellipsis(&title, 22),
+                theme::container_accent(tab_id),
+            )
+        },
+        DockDragItem::StoredTab(tab_id) => {
+            let title = tabs
+                .stored_tab(tab_id)
+                .map(|tab| drag_label(&tab.title, &tab.url))
+                .unwrap_or_default();
+            (
+                truncate_with_ellipsis(&title, 22),
+                theme::container_accent(tab_id),
+            )
+        },
+        DockDragItem::Container(container_id) => {
+            let name = tabs
+                .container(container_id)
+                .map(|container| container.name.clone())
+                .unwrap_or_default();
+            (truncate_with_ellipsis(&name, 22), theme::ACCENT)
+        },
+    };
+    let painter = ui.ctx().layer_painter(LayerId::new(
+        Order::Tooltip,
+        Id::new("dockie_drag_ghost"),
+    ));
+    let galley = painter.layout_no_wrap(label, FontId::proportional(13.0), theme::TEXT);
+    let width = (galley.size().x + 32.0).min(220.0);
+    let chip = Rect::from_min_size(pointer + Vec2::new(12.0, 12.0), Vec2::new(width, 28.0));
+    painter.rect_filled(chip, CornerRadius::same(6), theme::SURFACE_HI);
+    painter.rect_stroke(
+        chip,
+        CornerRadius::same(6),
+        Stroke::new(1.0_f32, theme::BORDER_STRONG),
+        StrokeKind::Inside,
+    );
+    let strip = Rect::from_min_max(
+        egui::pos2(chip.left(), chip.top() + 6.0),
+        egui::pos2(chip.left() + 3.0, chip.bottom() - 6.0),
+    );
+    painter.rect_filled(strip, CornerRadius::same(2), accent);
+    painter.galley(
+        egui::pos2(chip.left() + 16.0, chip.center().y - galley.size().y / 2.0),
+        galley,
+        theme::TEXT,
+    );
 }
 
 #[derive(Clone, Copy)]

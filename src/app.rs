@@ -1057,6 +1057,20 @@ impl Running {
         self.window.request_redraw();
     }
 
+    fn move_open_tab(&mut self, tab_id: u64, index: usize) {
+        if self.tabs.move_open_tab(tab_id, index) {
+            self.save_session();
+            self.window.request_redraw();
+        }
+    }
+
+    fn move_container(&mut self, container_id: u64, index: usize) {
+        if self.tabs.move_container(container_id, index) {
+            self.save_session();
+            self.window.request_redraw();
+        }
+    }
+
     fn move_stored_tab_to(&mut self, tab_id: u64, container_id: u64, index: usize) {
         if self.tabs.move_stored_tab(tab_id, container_id, index) {
             self.save_session();
@@ -1933,6 +1947,10 @@ impl Running {
             UiAction::MoveStoredTab(tab_id, container_id, index) => {
                 self.move_stored_tab_to(tab_id, container_id, index);
             },
+            UiAction::MoveOpenTab(tab_id, index) => self.move_open_tab(tab_id, index),
+            UiAction::MoveContainer(container_id, index) => {
+                self.move_container(container_id, index);
+            },
             UiAction::ToggleBookmark => self.toggle_bookmark(),
             UiAction::FocusPage => self.enter_page_mode(),
             UiAction::PauseTab(tab_id) => self.pause_tab(tab_id),
@@ -1998,6 +2016,8 @@ impl Running {
                     tabs,
                     Some(active_tab),
                     paused_tabs,
+                    &mut ui.dock_drag,
+                    !prefs.sidebar_collapsed,
                     &mut actions,
                 );
                 let suggestions_open = ui::toolbar(
@@ -2019,6 +2039,7 @@ impl Running {
                         ui_root,
                         tabs,
                         &mut ui.renaming_container,
+                        &mut ui.dock_drag,
                         &mut actions,
                     );
                 }

@@ -10,12 +10,24 @@ use egui::{
 };
 use dockie::tabs::{Container, StoredTab, TabList};
 
-use super::{theme, truncate_with_ellipsis, ContainerRename, UiAction};
+use super::{
+    theme, truncate_with_ellipsis, ContainerRename, DockDrag, DockDragItem, UiAction,
+};
 
 pub const SIDEBAR_WIDTH: f32 = 248.0;
 const TAB_HEIGHT: f32 = 32.0;
 const FOLDER_HEIGHT: f32 = 32.0;
 const TAB_RADIUS: u8 = 8;
+
+enum Indicator {
+    Line { x0: f32, x1: f32, y: f32 },
+    Rect(Rect),
+}
+
+struct DropPlan {
+    indicator: Indicator,
+    action: UiAction,
+}
 
 /// Draws the left sidebar: the root `Ship` folder, its container folders and
 /// the stored tabs inside each expanded folder.
@@ -23,6 +35,7 @@ pub fn show_sidebar(
     ui: &mut Ui,
     tabs: &TabList,
     renaming: &mut Option<ContainerRename>,
+    drag: &mut DockDrag,
     actions: &mut Vec<UiAction>,
 ) {
     let frame = Frame::new()
@@ -75,14 +88,20 @@ pub fn show_sidebar(
                         );
                     }
                     let container_count = tabs.containers().len();
+                    let mut headers: Vec<(u64, Rect)> = Vec::new();
+                    let mut blocks: Vec<(u64, Rect)> = Vec::new();
+                    let mut tab_rects: Vec<(u64, Rect)> = Vec::new();
                     for container in tabs.containers() {
-                        folder_row(
+                        let block_top = ui.cursor().min.y;
+                        let header_rect = folder_row(
                             ui,
                             container,
                             container_count,
                             renaming,
+                            drag,
                             actions,
                         );
+                        headers.push((container.id, header_rect));
                         if !container.collapsed {
                             ui.indent(("dockie_folder", container.id), |ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -94,11 +113,37 @@ pub fn show_sidebar(
                                     );
                                 }
                                 for tab in &container.tabs {
-                                    stored_tab_row(ui, tab, tabs.containers(), actions);
+                                    let rect = stored_tab_row(
+                                        ui,
+                                        tab,
+                                        tabs.containers(),
+                                        drag,
+                                        actions,
+                                    );
+                                    tab_rects.push((tab.id, rect));
                                 }
                             });
                         }
+                        let block_bottom = ui.cursor().min.y;
+                        let x0 = ui.max_rect().left();
+                        let x1 = ui.max_rect().right();
+                        blocks.push((
+                            container.id,
+                            Rect::from_min_max(
+                                egui::pos2(x0, block_top),
+                                egui::pos2(x1, block_bottom),
+                            ),
+                        ));
                     }
+                    handle_drag(
+                        ui,
+                        tabs,
+                        drag,
+                        &headers,
+                        &blocks,
+                        &tab_rects,
+                        actions,
+                    );
                 });
         });
 }
@@ -152,10 +197,7 @@ fn count_pill(ui: &mut Ui, count: usize) {
         FontId::monospace(10.5),
         theme::SECONDARY,
     );
-    let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(galley.size().x + 11.0, 18.0),
-        Sense::hover(),
-    );
+    let (_, rect) = ui.allocate_space(Vec2::new(galley.size().x + 11.0, 18.0));
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(9), theme::SURFACE);
     painter.rect_stroke(
@@ -215,6 +257,7 @@ fn folder_row(
     container: &Container,
     container_count: usize,
     renaming: &mut Option<ContainerRename>,
+    drag: &mut DockDrag,
     actions: &mut Vec<UiAction>,
 ) -> Rect {
     let tab_count = container.tabs.len();
@@ -227,7 +270,7 @@ fn folder_row(
         UiBuilder::new()
             .max_rect(max_rect)
             .layout(Layout::left_to_right(Align::Center))
-            .sense(Sense::click()),
+            .sense(Sense::click_and_drag()),
         |ui| {
             ui.set_min_size(Vec2::new(width, FOLDER_HEIGHT));
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -270,8 +313,11 @@ fn folder_row(
                 }
             } else {
                 let shown_name = truncate_with_ellipsis(&container.name, 20);
-                ui.label(RichText::new(shown_name).size(13.0).color(theme::TEXT))
-                    .on_hover_text(&container.name);
+                ui.add(
+                    egui::Label::new(RichText::new(shown_name).size(13.0).color(theme::TEXT))
+                        .selectable(false),
+                )
+                .on_hover_text(&container.name);
                 count_pill(ui, tab_count);
             }
 
@@ -288,7 +334,9 @@ fn folder_row(
     );
 
     let rect = row.response.rect;
-    if row.response.clicked() && !editing_initial {
+    if row.response.drag_started() {
+        drag.item = Some(DockDragItem::Container(container.id));
+    } else if row.response.clicked() && !editing_initial && drag.item.is_none() {
         actions.push(UiAction::ToggleContainer(container.id));
     }
     row.response
@@ -342,6 +390,7 @@ fn stored_tab_row(
     ui: &mut Ui,
     tab: &StoredTab,
     containers: &[Container],
+    drag: &mut DockDrag,
     actions: &mut Vec<UiAction>,
 ) -> Rect {
     let full_title = stored_title(tab);
@@ -351,13 +400,16 @@ fn stored_tab_row(
     let pad_right = 4.0;
     let width = ui.available_width().max(40.0);
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, TAB_HEIGHT), Sense::click());
+        ui.allocate_exact_size(Vec2::new(width, TAB_HEIGHT), Sense::click_and_drag());
     let tooltip = if tab.url.is_empty() {
         full_title.clone()
     } else {
         format!("{full_title}\n{}", tab.url)
     };
     let response = response.on_hover_text(tooltip);
+    if response.drag_started() {
+        drag.item = Some(DockDragItem::StoredTab(tab.id));
+    }
 
     let pointer_over = ui.rect_contains_pointer(rect);
     let text_color = if pointer_over {
@@ -450,7 +502,7 @@ fn stored_tab_row(
     let close_clicked = close.as_ref().is_some_and(|close| close.clicked());
     if close_clicked {
         actions.push(UiAction::DeleteStoredTab(tab.id));
-    } else if response.clicked() {
+    } else if response.clicked() && drag.item.is_none() {
         actions.push(UiAction::OpenStored(tab.id, usize::MAX));
     }
 
@@ -498,4 +550,233 @@ fn tab_container_id(containers: &[Container], tab_id: u64) -> Option<u64> {
         .iter()
         .find(|container| container.tabs.iter().any(|tab| tab.id == tab_id))
         .map(|container| container.id)
+}
+
+fn handle_drag(
+    ui: &mut Ui,
+    tabs: &TabList,
+    drag: &mut DockDrag,
+    headers: &[(u64, Rect)],
+    blocks: &[(u64, Rect)],
+    tab_rects: &[(u64, Rect)],
+    actions: &mut Vec<UiAction>,
+) {
+    let Some(item) = drag.item else {
+        return;
+    };
+    let (pointer, primary_down, escape) = ui.input(|input| {
+        (
+            input.pointer.interact_pos(),
+            input.pointer.primary_down(),
+            input.key_pressed(Key::Escape),
+        )
+    });
+    let sidebar = ui.max_rect();
+    let plan = if escape {
+        None
+    } else if let Some(pointer) = pointer {
+        if pointer.x >= sidebar.left() - 12.0 && pointer.x <= sidebar.right() + 12.0 {
+            match item {
+                DockDragItem::OpenTab(tab_id) => {
+                    open_tab_drop_plan(tabs, tab_id, pointer, headers, blocks, tab_rects)
+                },
+                DockDragItem::StoredTab(tab_id) => {
+                    stored_tab_drop_plan(tabs, tab_id, pointer, headers, blocks, tab_rects)
+                },
+                DockDragItem::Container(container_id) => {
+                    container_drop_plan(tabs, container_id, pointer, blocks, sidebar)
+                },
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if pointer.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+
+    if let Some(plan) = &plan {
+        let painter = ui.painter();
+        match &plan.indicator {
+            Indicator::Line { x0, x1, y } => {
+                painter.line_segment(
+                    [egui::pos2(*x0, *y), egui::pos2(*x1, *y)],
+                    Stroke::new(2.0_f32, theme::ACCENT),
+                );
+            },
+            Indicator::Rect(rect) => {
+                painter.rect_stroke(
+                    *rect,
+                    CornerRadius::same(8),
+                    Stroke::new(1.5_f32, theme::ACCENT),
+                    StrokeKind::Inside,
+                );
+            },
+        }
+    }
+
+    if escape || !primary_down {
+        if !escape {
+            if let Some(plan) = plan {
+                actions.push(plan.action);
+            }
+        }
+        drag.item = None;
+    }
+}
+
+fn open_tab_drop_plan(
+    tabs: &TabList,
+    tab_id: u64,
+    pointer: egui::Pos2,
+    headers: &[(u64, Rect)],
+    blocks: &[(u64, Rect)],
+    tab_rects: &[(u64, Rect)],
+) -> Option<DropPlan> {
+    tabs.get(tab_id)?;
+
+    // Dropping on a folder header stores the tab at the end of that folder.
+    if let Some((container_id, rect)) = headers
+        .iter()
+        .find(|(_, rect)| rect.expand(2.0).contains(pointer))
+    {
+        let target_count = tabs.container(*container_id)?.tabs.len();
+        return Some(DropPlan {
+            indicator: Indicator::Rect(*rect),
+            action: UiAction::StoreTab(tab_id, *container_id, target_count),
+        });
+    }
+
+    let (container_id, block_rect) = blocks.iter().find(|(_, rect)| rect.contains(pointer))?;
+    let target_rects: Vec<(u64, Rect)> = tab_rects
+        .iter()
+        .filter(|(id, _)| tabs.container_of(*id) == Some(*container_id))
+        .copied()
+        .collect();
+    let index = target_rects
+        .iter()
+        .filter(|(_, rect)| rect.center().y < pointer.y)
+        .count();
+    let line_y = if target_rects.is_empty() {
+        block_rect.bottom() - 2.0
+    } else if index == 0 {
+        target_rects[0].1.top() - 1.0
+    } else if index >= target_rects.len() {
+        target_rects[target_rects.len() - 1].1.bottom() + 1.0
+    } else {
+        let prev = target_rects[index - 1].1;
+        let next = target_rects[index].1;
+        (prev.bottom() + next.top()) / 2.0
+    };
+    Some(DropPlan {
+        indicator: Indicator::Line {
+            x0: block_rect.left(),
+            x1: block_rect.right(),
+            y: line_y,
+        },
+        action: UiAction::StoreTab(tab_id, *container_id, index),
+    })
+}
+
+fn stored_tab_drop_plan(
+    tabs: &TabList,
+    tab_id: u64,
+    pointer: egui::Pos2,
+    headers: &[(u64, Rect)],
+    blocks: &[(u64, Rect)],
+    tab_rects: &[(u64, Rect)],
+) -> Option<DropPlan> {
+    let (source_container, source_pos) = tabs.stored_location(tab_id)?;
+
+    if let Some((container_id, rect)) = headers
+        .iter()
+        .find(|(_, rect)| rect.expand(2.0).contains(pointer))
+    {
+        let target_count = tabs.container(*container_id)?.tabs.len();
+        let mut index = target_count;
+        if *container_id == source_container && source_pos < index {
+            index -= 1;
+        }
+        return Some(DropPlan {
+            indicator: Indicator::Rect(*rect),
+            action: UiAction::MoveStoredTab(tab_id, *container_id, index),
+        });
+    }
+
+    let (container_id, block_rect) = blocks.iter().find(|(_, rect)| rect.contains(pointer))?;
+    let target_rects: Vec<(u64, Rect)> = tab_rects
+        .iter()
+        .filter(|(id, _)| tabs.container_of(*id) == Some(*container_id))
+        .copied()
+        .collect();
+    let original_index = target_rects
+        .iter()
+        .filter(|(_, rect)| rect.center().y < pointer.y)
+        .count();
+    let mut index = original_index;
+    if *container_id == source_container && source_pos < index {
+        index -= 1;
+    }
+    let line_y = if target_rects.is_empty() {
+        block_rect.bottom() - 2.0
+    } else if original_index == 0 {
+        target_rects[0].1.top() - 1.0
+    } else if original_index >= target_rects.len() {
+        target_rects[target_rects.len() - 1].1.bottom() + 1.0
+    } else {
+        let prev = target_rects[original_index - 1].1;
+        let next = target_rects[original_index].1;
+        (prev.bottom() + next.top()) / 2.0
+    };
+    Some(DropPlan {
+        indicator: Indicator::Line {
+            x0: block_rect.left(),
+            x1: block_rect.right(),
+            y: line_y,
+        },
+        action: UiAction::MoveStoredTab(tab_id, *container_id, index),
+    })
+}
+
+fn container_drop_plan(
+    tabs: &TabList,
+    container_id: u64,
+    pointer: egui::Pos2,
+    blocks: &[(u64, Rect)],
+    sidebar: Rect,
+) -> Option<DropPlan> {
+    let source_index = tabs
+        .containers()
+        .iter()
+        .position(|container| container.id == container_id)?;
+    let first = blocks.first()?.1;
+    let last = blocks.last()?.1;
+    if pointer.y < first.top() - 8.0
+        || pointer.y > last.bottom() + 8.0
+        || pointer.x < sidebar.left()
+        || pointer.x > sidebar.right()
+    {
+        return None;
+    }
+    let slot = blocks
+        .iter()
+        .filter(|(_, rect)| rect.center().y < pointer.y)
+        .count();
+    let target_index = if source_index < slot { slot - 1 } else { slot };
+    let line_y = if slot < blocks.len() {
+        blocks[slot].1.top() - 2.0
+    } else {
+        last.bottom() + 2.0
+    };
+    Some(DropPlan {
+        indicator: Indicator::Line {
+            x0: sidebar.left(),
+            x1: sidebar.right(),
+            y: line_y,
+        },
+        action: UiAction::MoveContainer(container_id, target_index),
+    })
 }

@@ -5,12 +5,14 @@ use std::collections::HashSet;
 
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{
-    Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, Panel, Rect, Response, RichText,
-    ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
+    Align, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Panel, Rect, Response,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use dockie::tabs::{Container, TabEntry, TabList};
 
-use super::{theme, truncate_with_ellipsis, UiAction};
+use super::{
+    draw_drag_ghost, theme, truncate_with_ellipsis, DockDrag, DockDragItem, UiAction,
+};
 
 pub const TAB_BAR_HEIGHT: f32 = 40.0;
 const TAB_HEIGHT: f32 = 34.0;
@@ -27,12 +29,34 @@ fn tab_title(tab: &TabEntry) -> String {
     }
 }
 
+/// Index at which a tab would be inserted when dropped at `pointer_x`
+/// (after removing `dragged_index`, when an open tab is being reordered).
+pub(crate) fn horizontal_drop_index(
+    rects: &[Rect],
+    pointer_x: f32,
+    dragged_index: Option<usize>,
+) -> usize {
+    let raw = rects
+        .iter()
+        .filter(|rect| rect.center().x < pointer_x)
+        .count();
+    match dragged_index {
+        Some(source) => {
+            let adjusted = if source < raw { raw - 1 } else { raw };
+            adjusted.min(rects.len().saturating_sub(1))
+        },
+        None => raw.min(rects.len()),
+    }
+}
+
 /// Draws the horizontal strip of open tabs above the address toolbar.
 pub fn show(
     ui: &mut Ui,
     tabs: &TabList,
     active: Option<u64>,
     paused: &HashSet<u64>,
+    drag: &mut DockDrag,
+    sidebar_visible: bool,
     actions: &mut Vec<UiAction>,
 ) {
     let frame = Frame::new()
@@ -73,6 +97,7 @@ pub fn show(
                         count_f * tab_width + TAB_GAP * (count_f - 1.0)
                     };
                     let area_width = content_width.min(tabs_avail);
+                    let mut tab_rects: Vec<Rect> = Vec::new();
 
                     if count > 0 {
                         ui.allocate_ui_with_layout(
@@ -90,15 +115,17 @@ pub fn show(
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = TAB_GAP;
                                             for tab in tabs.tabs() {
-                                                open_tab(
+                                                let rect = open_tab(
                                                     ui,
                                                     tab,
                                                     tabs.containers(),
                                                     active == Some(tab.id),
                                                     paused.contains(&tab.id),
                                                     tab_width,
+                                                    drag,
                                                     actions,
                                                 );
+                                                tab_rects.push(rect);
                                             }
                                         });
                                     });
@@ -110,9 +137,107 @@ pub fn show(
                     if plus.clicked() {
                         actions.push(UiAction::NewTab);
                     }
+
+                    handle_top_drag(
+                        ui,
+                        tabs,
+                        &tab_rects,
+                        drag,
+                        sidebar_visible,
+                        actions,
+                    );
                 },
             );
         });
+}
+
+fn handle_top_drag(
+    ui: &mut Ui,
+    tabs: &TabList,
+    tab_rects: &[Rect],
+    drag: &mut DockDrag,
+    sidebar_visible: bool,
+    actions: &mut Vec<UiAction>,
+) {
+    let Some(item) = drag.item else {
+        return;
+    };
+    let (pointer, primary_down, released, escape) = ui.input(|input| {
+        (
+            input.pointer.interact_pos(),
+            input.pointer.primary_down(),
+            input.pointer.any_released(),
+            input.key_pressed(Key::Escape),
+        )
+    });
+    if escape {
+        drag.item = None;
+        return;
+    }
+    let Some(pointer) = pointer else {
+        if !primary_down {
+            drag.item = None;
+        }
+        return;
+    };
+
+    draw_drag_ghost(ui, tabs, item, pointer);
+
+    let in_strip = pointer.y >= 0.0 && pointer.y <= TAB_BAR_HEIGHT + 6.0;
+    if in_strip {
+        match item {
+            DockDragItem::OpenTab(tab_id) => {
+                let dragged_index = tabs.index_of(tab_id);
+                let index = horizontal_drop_index(tab_rects, pointer.x, dragged_index);
+                draw_drop_line(ui, tab_rects, index);
+                if !primary_down || released {
+                    actions.push(UiAction::MoveOpenTab(tab_id, index));
+                    drag.item = None;
+                }
+            },
+            DockDragItem::StoredTab(tab_id) => {
+                let index = horizontal_drop_index(tab_rects, pointer.x, None);
+                draw_drop_line(ui, tab_rects, index);
+                if !primary_down || released {
+                    actions.push(UiAction::OpenStored(tab_id, index));
+                    drag.item = None;
+                }
+            },
+            DockDragItem::Container(_) => {
+                if !primary_down || released {
+                    drag.item = None;
+                }
+            },
+        }
+        return;
+    }
+
+    if !primary_down || released {
+        if !sidebar_visible {
+            drag.item = None;
+        }
+    }
+}
+
+fn draw_drop_line(ui: &Ui, tab_rects: &[Rect], index: usize) {
+    let Some(first) = tab_rects.first() else {
+        return;
+    };
+    let last = tab_rects.last().unwrap_or(first);
+    let x = if index == 0 {
+        first.left() - 2.0
+    } else if index >= tab_rects.len() {
+        last.right() + 2.0
+    } else {
+        (tab_rects[index - 1].right() + tab_rects[index].left()) / 2.0
+    };
+    ui.painter().line_segment(
+        [
+            egui::pos2(x, first.top() + 3.0),
+            egui::pos2(x, first.bottom() - 3.0),
+        ],
+        Stroke::new(2.0_f32, theme::ACCENT),
+    );
 }
 
 fn new_tab_button(ui: &mut Ui) -> Response {
@@ -146,6 +271,7 @@ fn open_tab(
     is_active: bool,
     is_paused: bool,
     width: f32,
+    drag: &mut DockDrag,
     actions: &mut Vec<UiAction>,
 ) -> Rect {
     let full_title = tab_title(tab);
@@ -157,8 +283,12 @@ fn open_tab(
     let close_w = 20.0;
     let pad_right = 4.0;
 
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, TAB_HEIGHT), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, TAB_HEIGHT), Sense::click_and_drag());
     let response = response.on_hover_text(&full_title);
+    if response.drag_started() {
+        drag.item = Some(DockDragItem::OpenTab(tab.id));
+    }
 
     let pointer_over = ui.rect_contains_pointer(rect);
     let hovered = !is_active && pointer_over;
@@ -328,4 +458,44 @@ fn open_tab(
     });
 
     rect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{pos2, Rect, Vec2};
+
+    fn rects() -> Vec<Rect> {
+        vec![
+            Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(100.0, 34.0)),
+            Rect::from_min_size(pos2(104.0, 0.0), Vec2::new(100.0, 34.0)),
+            Rect::from_min_size(pos2(208.0, 0.0), Vec2::new(100.0, 34.0)),
+        ]
+    }
+
+    #[test]
+    fn drop_index_before_between_after() {
+        let r = rects();
+        assert_eq!(horizontal_drop_index(&r, 10.0, None), 0);
+        assert_eq!(horizontal_drop_index(&r, 103.0, None), 1);
+        assert_eq!(horizontal_drop_index(&r, 400.0, None), 3);
+        assert_eq!(horizontal_drop_index(&[], 50.0, None), 0);
+    }
+
+    #[test]
+    fn drop_index_crosses_tab_centers() {
+        let r = rects();
+        assert_eq!(horizontal_drop_index(&r, 51.0, None), 1);
+        assert_eq!(horizontal_drop_index(&r, 155.0, None), 2);
+        assert_eq!(horizontal_drop_index(&r, 207.0, None), 2);
+    }
+
+    #[test]
+    fn drop_index_adjusts_when_dragging_right_or_left() {
+        let r = rects();
+        assert_eq!(horizontal_drop_index(&r, 10.0, Some(2)), 0);
+        assert_eq!(horizontal_drop_index(&r, 400.0, Some(0)), 2);
+        assert_eq!(horizontal_drop_index(&r, 155.0, Some(1)), 1);
+        assert_eq!(horizontal_drop_index(&r, 60.0, Some(2)), 1);
+    }
 }
