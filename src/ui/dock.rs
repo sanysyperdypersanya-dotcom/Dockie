@@ -10,6 +10,7 @@ use egui::{
 };
 use dockie::tabs::{Container, StoredTab, TabList};
 
+use super::tab_bar::{drag_end_state, DragEnd};
 use super::{
     theme, truncate_with_ellipsis, ContainerRename, DockDrag, DockDragItem, UiAction,
 };
@@ -618,13 +619,15 @@ fn handle_drag(
         }
     }
 
-    if escape || !primary_down {
-        if !escape {
+    match drag_end_state(primary_down, escape) {
+        DragEnd::Active => {},
+        DragEnd::Cancel => drag.item = None,
+        DragEnd::Commit => {
             if let Some(plan) = plan {
                 actions.push(plan.action);
             }
-        }
-        drag.item = None;
+            drag.item = None;
+        },
     }
 }
 

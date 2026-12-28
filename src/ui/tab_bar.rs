@@ -29,6 +29,25 @@ fn tab_title(tab: &TabEntry) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DragEnd {
+    Active,
+    Commit,
+    Cancel,
+}
+
+/// A drag finishes only when the primary button is up (or Escape cancels it).
+/// Release events of other mouse buttons must not commit a drag.
+pub(crate) fn drag_end_state(primary_down: bool, escape: bool) -> DragEnd {
+    if escape {
+        DragEnd::Cancel
+    } else if primary_down {
+        DragEnd::Active
+    } else {
+        DragEnd::Commit
+    }
+}
+
 /// Index at which a tab would be inserted when dropped at `pointer_x`
 /// (after removing `dragged_index`, when an open tab is being reordered).
 pub(crate) fn horizontal_drop_index(
@@ -162,20 +181,20 @@ fn handle_top_drag(
     let Some(item) = drag.item else {
         return;
     };
-    let (pointer, primary_down, released, escape) = ui.input(|input| {
+    let (pointer, primary_down, escape) = ui.input(|input| {
         (
             input.pointer.interact_pos(),
             input.pointer.primary_down(),
-            input.pointer.any_released(),
             input.key_pressed(Key::Escape),
         )
     });
-    if escape {
+    let end = drag_end_state(primary_down, escape);
+    if matches!(end, DragEnd::Cancel) {
         drag.item = None;
         return;
     }
     let Some(pointer) = pointer else {
-        if !primary_down {
+        if matches!(end, DragEnd::Commit) {
             drag.item = None;
         }
         return;
@@ -190,7 +209,7 @@ fn handle_top_drag(
                 let dragged_index = tabs.index_of(tab_id);
                 let index = horizontal_drop_index(tab_rects, pointer.x, dragged_index);
                 draw_drop_line(ui, tab_rects, index);
-                if !primary_down || released {
+                if matches!(end, DragEnd::Commit) {
                     actions.push(UiAction::MoveOpenTab(tab_id, index));
                     drag.item = None;
                 }
@@ -198,13 +217,13 @@ fn handle_top_drag(
             DockDragItem::StoredTab(tab_id) => {
                 let index = horizontal_drop_index(tab_rects, pointer.x, None);
                 draw_drop_line(ui, tab_rects, index);
-                if !primary_down || released {
+                if matches!(end, DragEnd::Commit) {
                     actions.push(UiAction::OpenStored(tab_id, index));
                     drag.item = None;
                 }
             },
             DockDragItem::Container(_) => {
-                if !primary_down || released {
+                if matches!(end, DragEnd::Commit) {
                     drag.item = None;
                 }
             },
@@ -212,10 +231,8 @@ fn handle_top_drag(
         return;
     }
 
-    if !primary_down || released {
-        if !sidebar_visible {
-            drag.item = None;
-        }
+    if matches!(end, DragEnd::Commit) && !sidebar_visible {
+        drag.item = None;
     }
 }
 
@@ -497,5 +514,13 @@ mod tests {
         assert_eq!(horizontal_drop_index(&r, 400.0, Some(0)), 2);
         assert_eq!(horizontal_drop_index(&r, 155.0, Some(1)), 1);
         assert_eq!(horizontal_drop_index(&r, 60.0, Some(2)), 1);
+    }
+
+    #[test]
+    fn drag_only_commits_when_primary_button_is_up() {
+        assert_eq!(drag_end_state(true, false), DragEnd::Active);
+        assert_eq!(drag_end_state(false, false), DragEnd::Commit);
+        assert_eq!(drag_end_state(false, true), DragEnd::Cancel);
+        assert_eq!(drag_end_state(true, true), DragEnd::Cancel);
     }
 }

@@ -233,6 +233,16 @@ fn page_physical_size(inner: PhysicalSize<u32>, pixels_per_point: f32) -> Physic
     )
 }
 
+/// A drag must not survive losing the pointer (cursor leaves the window or
+/// the window loses focus): the mouse-up that ends the drag will never reach
+/// us, and the next click would otherwise commit a stale drop.
+fn window_event_cancels_drag(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::CursorLeft { .. } | WindowEvent::Focused(false)
+    )
+}
+
 fn reapply_collapsed_containers(tabs: &mut TabList, states: &[(u64, bool)]) {
     for (container_id, collapsed) in states {
         tabs.set_container_collapsed(*container_id, *collapsed);
@@ -2138,6 +2148,7 @@ impl Running {
                     ui_root.ctx(),
                     &mut ui.palette,
                     &prefs.search_url,
+                    page_rect.top(),
                     &mut actions,
                 );
 
@@ -2222,6 +2233,9 @@ impl Running {
 
     /// Handles one winit event. Returns true when the browser should exit.
     fn on_window_event(&mut self, event: &WindowEvent) -> bool {
+        if window_event_cancels_drag(event) {
+            self.ui.dock_drag.item = None;
+        }
         // Browser shortcuts and modifier state come before egui.
         match event {
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
@@ -2593,5 +2607,14 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn losing_focus_or_cursor_cancels_drag() {
+        assert!(window_event_cancels_drag(&WindowEvent::Focused(false)));
+        assert!(window_event_cancels_drag(&WindowEvent::CursorLeft {
+            device_id: winit::event::DeviceId::dummy(),
+        }));
+        assert!(!window_event_cancels_drag(&WindowEvent::Focused(true)));
     }
 }

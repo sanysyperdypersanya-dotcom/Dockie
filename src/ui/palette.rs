@@ -20,12 +20,19 @@ pub struct PaletteState {
     pub focus_requested: bool,
 }
 
+/// Position of the palette: horizontally centred and just below the page
+/// area (which already excludes the top tab strip and the address toolbar).
+pub(crate) fn palette_position(screen: egui::Rect, width: f32, page_top: f32) -> egui::Pos2 {
+    egui::pos2(screen.center().x - width / 2.0, page_top + 16.0)
+}
+
 /// Draws the palette when it is open. Pushes `UiAction::PaletteCommand` when a
 /// command is confirmed and `UiAction::ClosePalette` when the palette closes.
 pub fn command_palette(
     ctx: &egui::Context,
     palette: &mut PaletteState,
     search_url: &str,
+    page_top: f32,
     actions: &mut Vec<UiAction>,
 ) {
     if !palette.open {
@@ -33,10 +40,7 @@ pub fn command_palette(
     }
     let screen = ctx.content_rect();
     let width = (screen.width() - 40.0).clamp(320.0, 600.0);
-    let position = egui::pos2(
-        screen.center().x - width / 2.0,
-        screen.top() + super::TOOLBAR_HEIGHT + 16.0,
-    );
+    let position = palette_position(screen, width, page_top);
     let mut close = false;
     let mut input_response: Option<egui::Response> = None;
 
@@ -195,5 +199,17 @@ fn describe(command: &Command, search_url: &str) -> String {
         Command::Settings => "відкрити налаштування браузера".to_string(),
         Command::Pause => "призупинити активну вкладку".to_string(),
         Command::Resume => "продовжити активну вкладку".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_position_anchors_below_page_top() {
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
+        let pos = palette_position(screen, 600.0, 92.0);
+        assert_eq!(pos, egui::pos2(300.0, 108.0));
     }
 }
