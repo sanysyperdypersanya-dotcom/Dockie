@@ -424,8 +424,16 @@ mod tests {
                 .unwrap()
                 .1,
         );
-        // The raw `</script>` from the template must be escaped inside the JS literal.
-        assert_eq!(decoded.matches("</script>").count(), 1);
+        // The raw `</script>` from the template must be escaped inside the JS
+        // literal: only the page's own script elements may close a script tag
+        // (the live clock and the search handler).
+        let scripts = decoded.matches("<script>").count();
+        assert_eq!(scripts, 2, "clock + search scripts");
+        assert_eq!(
+            decoded.matches("</script>").count(),
+            scripts,
+            "a search template must never close a script tag"
+        );
         assert!(decoded.contains("x=\\u003c/script>"));
         assert!(decoded.contains("https://example.org/find?q={query}"));
         assert!(decoded.contains("window.__dockieSearchTemplate = "));
