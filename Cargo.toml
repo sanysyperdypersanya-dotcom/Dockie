@@ -1,0 +1,41 @@
+[package]
+name = "dockie"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+exclude = ["probe"]
+
+[lib]
+name = "dockie"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dockie"
+path = "src/main.rs"
+
+[dependencies]
+servo = "=0.9.0"
+egui = "=0.34.3"
+egui-winit = { version = "=0.34.3", default-features = false, features = ["accesskit", "clipboard"] }
+egui_glow = { version = "=0.34.3", features = ["winit"] }
+winit = "=0.30.13"
+glow = "=0.17.0"
+rustls = { version = "0.23", default-features = false, features = ["std", "aws-lc-rs"] }
+url = "2.5"
+euclid = "0.22"
+log = "0.4"
+env_logger = "0.11"
+keyboard-types = "0.8.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+cookie = "0.18.4"
+
+# Same setting Servo's own repository uses: on Windows the default number of
+# codegen units makes the script library exceed 4 GB and breaks the build.
+[profile.dev.package.servo-script]
+codegen-units = 16
+
+[profile.release.package.servo-script]
+codegen-units = 16

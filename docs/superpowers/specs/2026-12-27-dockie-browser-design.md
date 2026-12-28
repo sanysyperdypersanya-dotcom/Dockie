@@ -1,6 +1,6 @@
-# Дизайн: «Strizh» — легкий браузер на Rust для Windows
+# Дизайн: «Dockie» — легкий браузер на Rust для Windows
 
-*Робоча назва «Strizh» (стриж) — тимчасова, її легко поміняти.*
+*Назва — Dockie.*
 *Дата: 27 грудня 2026.*
 
 ## 1. Мета
@@ -129,7 +129,7 @@
 
 ### Дані користувача
 
-- Усі дані лежать у папці `%APPDATA%\Strizh`: `history.json`, `bookmarks.json`, `prefs.json`, `cookies.json`.
+- Усі дані лежать у папці `%APPDATA%\Dockie`: `history.json`, `bookmarks.json`, `prefs.json`, `cookies.json`.
 - Cookies браузер зберігає сам. Під час роботи і при виході він бере в рушія список сайтів із cookies
   (`SiteDataManager::site_data`), для кожного сайта — самі cookies (`cookies_for_url`) і записує їх
   у `cookies.json`. При запуску він читає файл і повертає cookies рушію (`set_cookie_for_url`).
