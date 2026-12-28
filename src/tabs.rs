@@ -76,8 +76,25 @@ impl TabList {
     pub fn ensure_default_container(&mut self) -> u64 {
         match self.containers.first() {
             Some(container) => container.id,
-            None => self.create_container("Загальна"),
+            None => self.create_container("container 1"),
         }
+    }
+
+    /// Next unused default folder name ("container 1", "container 2", ...).
+    pub fn next_container_name(&self) -> String {
+        let max_suffix = self
+            .containers
+            .iter()
+            .filter_map(|container| {
+                container
+                    .name
+                    .strip_prefix("container ")
+                    .and_then(|suffix| suffix.parse::<u64>().ok())
+            })
+            .max()
+            .unwrap_or(0);
+        let next = (self.containers.len() as u64 + 1).max(max_suffix + 1);
+        format!("container {next}")
     }
 
     pub fn rename_container(&mut self, id: u64, name: impl Into<String>) -> bool {
@@ -596,8 +613,25 @@ mod tests {
         assert!(tabs.containers().is_empty());
         let id = tabs.open("A", "");
         assert_eq!(tabs.containers().len(), 1);
-        assert_eq!(tabs.containers()[0].name, "Загальна");
+        assert_eq!(tabs.containers()[0].name, "container 1");
         assert_eq!(tabs.container_of(id), Some(tabs.containers()[0].id));
+    }
+
+    #[test]
+    fn new_containers_get_numbered_default_names() {
+        let mut tabs = TabList::new();
+        let first = tabs.open("A", "");
+        let first_id = tabs.container_of(first).unwrap();
+        assert_eq!(tabs.container(first_id).unwrap().name, "container 1");
+        let second_name = tabs.next_container_name();
+        assert_eq!(second_name, "container 2");
+        let second = tabs.create_container(second_name);
+        assert_eq!(tabs.container(second).unwrap().name, "container 2");
+        assert!(tabs.rename_container(second, "Робота"));
+        let third_name = tabs.next_container_name();
+        assert_eq!(third_name, "container 3");
+        assert!(tabs.rename_container(first_id, "Читання"));
+        assert_eq!(tabs.next_container_name(), "container 3");
     }
 
     #[test]

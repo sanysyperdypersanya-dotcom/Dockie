@@ -895,7 +895,8 @@ impl Running {
     // ------------------------------------------------------------------
 
     fn new_container(&mut self) {
-        self.tabs.create_container("Нова папка");
+        let name = self.tabs.next_container_name();
+        self.tabs.create_container(name);
         self.save_session();
         self.window.request_redraw();
     }
@@ -1138,7 +1139,14 @@ impl Running {
         let mut opened: Vec<(u64, bool)> = Vec::new();
         let mut collapsed_states: Vec<(u64, bool)> = Vec::new();
         for saved_container in &session.containers {
-            let container_id = self.tabs.create_container(&saved_container.name);
+            // Older builds auto-named folders "Загальна"/"Нова папка":
+            // migrate those to the numbered defaults, keep custom names.
+            let name = if matches!(saved_container.name.as_str(), "Загальна" | "Нова папка") {
+                self.tabs.next_container_name()
+            } else {
+                saved_container.name.clone()
+            };
+            let container_id = self.tabs.create_container(name);
             collapsed_states.push((container_id, saved_container.collapsed));
             for item in &saved_container.tabs {
                 let tab_id = if item.url.is_empty() {

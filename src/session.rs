@@ -37,7 +37,7 @@ pub struct SessionState {
 impl SessionState {
     /// Missing or corrupted file gives an empty session; an out-of-range
     /// active index is clamped to the last tab. Old flat sessions become one
-    /// "Загальна" container.
+    /// "container 1" folder.
     pub fn load_from(path: &Path) -> Self {
         let mut session: SessionState = std::fs::read_to_string(path)
             .ok()
@@ -46,7 +46,7 @@ impl SessionState {
         if session.containers.is_empty() && !session.tabs.is_empty() {
             let tabs = std::mem::take(&mut session.tabs);
             session.containers.push(SessionContainer {
-                name: "Загальна".to_string(),
+                name: "container 1".to_string(),
                 collapsed: false,
                 tabs,
             });
@@ -111,7 +111,7 @@ mod tests {
         let path = dir.join("nested").join("session.json");
         let session = SessionState {
             containers: vec![SessionContainer {
-                name: "Загальна".into(),
+                name: "container 1".into(),
                 collapsed: false,
                 tabs: vec![
                     SessionTab { url: String::new(), paused: false },
@@ -140,7 +140,7 @@ mod tests {
         .unwrap();
         let session = SessionState::load_from(&path);
         assert_eq!(session.containers.len(), 1);
-        assert_eq!(session.containers[0].name, "Загальна");
+        assert_eq!(session.containers[0].name, "container 1");
         assert!(!session.containers[0].collapsed);
         assert_eq!(session.containers[0].tabs.len(), 2);
         assert!(session.containers[0].tabs[0].paused);
