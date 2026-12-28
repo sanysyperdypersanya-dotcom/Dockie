@@ -37,6 +37,15 @@ pub enum EngineEvent {
     OpenDataDir,
 }
 
+/// True when `next` is a different document URL, not just a fragment change
+/// on the current document (for example `#section`).
+fn document_changed(previous: &str, next: &str) -> bool {
+    fn strip_fragment(url: &str) -> &str {
+        url.split('#').next().unwrap_or(url)
+    }
+    strip_fragment(previous) != strip_fragment(next)
+}
+
 /// Ad-block state shared between the UI/app and Servo callbacks.
 pub struct BlockerShared {
     pub blocker: AdBlocker,
@@ -44,6 +53,7 @@ pub struct BlockerShared {
     pub blocked_total: u64,
     pub rule_count: usize,
     pub filters_warning: Option<String>,
+    last_urls: HashMap<WebViewId, String>,
 }
 
 impl BlockerShared {
@@ -56,6 +66,7 @@ impl BlockerShared {
             blocked_total: 0,
             rule_count,
             filters_warning,
+            last_urls: HashMap::new(),
         }
     }
 
@@ -73,6 +84,20 @@ impl BlockerShared {
 
     pub fn blocked_for(&self, id: WebViewId) -> u64 {
         self.blocked_by_webview.get(&id).copied().unwrap_or(0)
+    }
+
+    pub fn reset_page(&mut self, id: WebViewId) -> u64 {
+        self.blocked_by_webview.remove(&id).unwrap_or(0)
+    }
+
+    /// Resets the per-page counter whenever the top-level document changes,
+    /// including Back/Forward restorations that don't fetch a new document.
+    pub fn note_url_change(&mut self, id: WebViewId, url: &str) -> bool {
+        let previous = self.last_urls.insert(id, url.to_string());
+        let changed = previous
+            .as_deref()
+            .is_none_or(|previous| document_changed(previous, url));
+        changed && self.reset_page(id) > 0
     }
 }
 
@@ -122,10 +147,7 @@ impl WebViewDelegate for Delegate {
         let (blocked, changed) = {
             let mut shared = self.blocker.borrow_mut();
             if is_main_frame {
-                let previous = shared
-                    .blocked_by_webview
-                    .insert(webview.id(), 0)
-                    .unwrap_or(0);
+                let previous = shared.reset_page(webview.id());
                 (false, previous > 0)
             } else if adblock::should_block_request(&shared.blocker, false, &url) {
                 *shared.blocked_by_webview.entry(webview.id()).or_insert(0) += 1;
@@ -145,6 +167,13 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_url_changed(&self, webview: WebView, url: Url) {
+        let reset = {
+            let mut shared = self.blocker.borrow_mut();
+            shared.note_url_change(webview.id(), url.as_str())
+        };
+        if reset {
+            self.queue.push(EngineEvent::BlockedChanged(webview.id()));
+        }
         self.queue.push(EngineEvent::UrlChanged(webview.id(), url));
     }
 
@@ -183,5 +212,19 @@ impl WebViewDelegate for Delegate {
     fn hide_embedder_control(&self, webview: WebView, control_id: EmbedderControlId) {
         self.queue
             .push(EngineEvent::HideControl(webview.id(), control_id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::document_changed;
+
+    #[test]
+    fn document_change_ignores_fragment_only_changes() {
+        assert!(document_changed("https://a.example/x", "https://b.example/y"));
+        assert!(document_changed("https://a.example/x", "https://a.example/y"));
+        assert!(!document_changed("https://a.example/x#a", "https://a.example/x#b"));
+        assert!(!document_changed("https://a.example/x", "https://a.example/x"));
+        assert!(document_changed("", "https://a.example/x"));
     }
 }
