@@ -166,7 +166,7 @@ fn configure_fonts() -> egui::FontDefinitions {
 }
 
 fn page_physical_size(inner: PhysicalSize<u32>, pixels_per_point: f32) -> PhysicalSize<u32> {
-    let chrome_points = ui::TOOLBAR_HEIGHT + ui::TABS_HEIGHT;
+    let chrome_points = ui::TOOLBAR_HEIGHT;
     let chrome_px = (chrome_points * pixels_per_point).round() as u32;
     PhysicalSize::new(
         inner.width.max(1),
@@ -1501,9 +1501,6 @@ impl Running {
             UiAction::Navigate(url) => self.navigate_active(&url),
             UiAction::ActivateTab(tab_id) => self.activate_tab(tab_id),
             UiAction::CloseTab(tab_id) => self.close_tab(tab_id),
-            UiAction::NewTab => {
-                self.open_new_tab();
-            },
             UiAction::NewTabIn(container_id) => {
                 self.open_new_tab_in(Some(container_id));
             },
@@ -1590,8 +1587,8 @@ impl Running {
                     ui_root,
                     tabs,
                     Some(active_tab),
-                    &mut ui.dock_active,
                     paused_tabs,
+                    &mut ui.renaming_container,
                     &mut actions,
                 );
 
@@ -1767,9 +1764,6 @@ impl Running {
                 for tab in self.tabs.tabs() {
                     self.dirty_pages.insert(tab.id);
                 }
-                // A narrower window may hide the active container: let the
-                // dock scroll it back into view.
-                self.ui.dock_active = None;
                 self.window.request_redraw();
             },
             WindowEvent::CursorMoved { position, .. } => self.on_cursor_moved(*position),

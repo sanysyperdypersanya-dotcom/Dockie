@@ -22,7 +22,6 @@ pub use dock::tab_strip;
 pub use palette::PaletteState;
 
 pub const TOOLBAR_HEIGHT: f32 = 44.0;
-pub const TABS_HEIGHT: f32 = 42.0;
 pub const ADDRESS_ID: &str = "dockie_address_bar";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,8 +60,6 @@ pub struct UiState {
     pub suggestions_open: bool,
     /// The command palette (Ctrl+K).
     pub palette: PaletteState,
-    /// Active container the dock has already scrolled into view.
-    pub dock_active: Option<u64>,
     /// Page area in egui points, as laid out in the last drawn frame.
     pub page_rect: Rect,
     /// Folder being renamed inline in the sidebar.
@@ -83,7 +80,6 @@ impl Default for UiState {
             focus_address: false,
             suggestions_open: false,
             palette: PaletteState::default(),
-            dock_active: None,
             page_rect: Rect::NOTHING,
         }
     }
@@ -99,7 +95,6 @@ pub enum UiAction {
     Navigate(String),
     ActivateTab(u64),
     CloseTab(u64),
-    NewTab,
     /// Open a new tab inside the given container folder.
     NewTabIn(u64),
     /// Create a new empty container folder under Ship.

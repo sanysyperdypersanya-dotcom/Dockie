@@ -1,115 +1,232 @@
-//! The bottom "dock": every tab is drawn as a minimalist shipping container
-//! with a colour-coded accent strip and a status dot (green = running,
-//! amber = paused). Right-click opens the container lifecycle menu.
+//! The left "Ship" sidebar: container folders holding tabs. Every tab keeps
+//! its colour-coded accent strip and status dot (green = running, amber =
+//! paused). Right-click opens the container lifecycle menu.
 
 use std::collections::HashSet;
 
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{
-    Align, Button, Color32, CornerRadius, FontId, Frame, Layout, Margin, Panel, Rect, RichText,
-    ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
+    Align, Button, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Panel, Rect,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
 };
-use dockie::tabs::{TabEntry, TabList};
+use dockie::tabs::{Container, TabEntry, TabList};
 
-use super::{theme, truncate_with_ellipsis, UiAction, TABS_HEIGHT};
+use super::{theme, truncate_with_ellipsis, ContainerRename, UiAction};
 
-const TAB_HEIGHT: f32 = 28.0;
+pub const SIDEBAR_WIDTH: f32 = 240.0;
+const TAB_HEIGHT: f32 = 30.0;
+const FOLDER_HEIGHT: f32 = 28.0;
 const TAB_RADIUS: u8 = 8;
 
-/// Draws the bottom dock: one container per tab, then "+" to spawn a new one.
-/// When the active container changes, the dock scrolls it into view.
+/// Draws the left sidebar: the root `Ship` folder, its container folders and
+/// the tabs inside each expanded folder.
 pub fn tab_strip(
     ui: &mut Ui,
     tabs: &TabList,
     active: Option<u64>,
-    seen_active: &mut Option<u64>,
     paused: &HashSet<u64>,
+    renaming: &mut Option<ContainerRename>,
     actions: &mut Vec<UiAction>,
 ) {
-    // `seen_active` is the active container already fully scrolled into view.
-    let want_scroll = *seen_active != active;
     let frame = Frame::new()
         .fill(theme::BG_DEEP)
-        .inner_margin(Margin { left: 8, right: 8, top: 1, bottom: 5 });
+        .inner_margin(Margin {
+            left: 8,
+            right: 6,
+            top: 8,
+            bottom: 8,
+        });
 
-    Panel::bottom("dockie_tabs")
-        .exact_size(TABS_HEIGHT)
+    Panel::left("dockie_sidebar")
+        .resizable(true)
+        .default_size(SIDEBAR_WIDTH)
+        .size_range(180.0..=360.0)
         .frame(frame)
         .show_inside(ui, |ui| {
-            // Subtle divider between the page and the dock.
-            let dock_rect = ui.max_rect();
-            ui.painter().hline(
-                dock_rect.x_range(),
-                dock_rect.top(),
+            let panel_rect = ui.max_rect();
+            ui.painter().vline(
+                panel_rect.right(),
+                panel_rect.y_range(),
                 Stroke::new(1.0_f32, theme::BORDER.gamma_multiply(0.7)),
             );
 
-            ui.allocate_ui_with_layout(
-                ui.available_size(),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let plus_width = 34.0;
-                    let scroll_width = (ui.available_width() - plus_width).max(40.0);
-                    ScrollArea::horizontal()
-                        .id_salt("dockie_tab_scroll")
-                        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-                        .max_width(scroll_width)
-                        .max_height(TABS_HEIGHT - 4.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.horizontal_centered(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                let mut active_rect: Option<Rect> = None;
-                                for tab in tabs.tabs() {
-                                    let is_active = active == Some(tab.id);
-                                    let tab_rect = container_tab(
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Ship")
+                        .size(15.0)
+                        .strong()
+                        .color(theme::TEXT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let add = ui
+                        .add(Button::new(RichText::new("+ папка").size(12.0)).frame(false))
+                        .on_hover_text("Нова папка (контейнер)");
+                    if add.clicked() {
+                        actions.push(UiAction::NewContainer);
+                    }
+                });
+            });
+            ui.separator();
+
+            ScrollArea::vertical()
+                .id_salt("dockie_sidebar_scroll")
+                .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if tabs.containers().is_empty() {
+                        ui.label(
+                            RichText::new("Папок ще немає")
+                                .size(12.0)
+                                .color(theme::MUTED),
+                        );
+                    }
+                    for container in tabs.containers() {
+                        folder_row(ui, container, tabs, renaming, actions);
+                        if !container.collapsed {
+                            ui.indent(("dockie_folder", container.id), |ui| {
+                                let mut count = 0;
+                                for tab in tabs.tabs_in(container.id) {
+                                    count += 1;
+                                    container_tab(
                                         ui,
                                         tab,
-                                        is_active,
+                                        tabs.containers(),
+                                        active == Some(tab.id),
                                         paused.contains(&tab.id),
                                         actions,
                                     );
-                                    if is_active {
-                                        active_rect = Some(tab_rect);
-                                    }
                                 }
-                                if want_scroll {
-                                    if let Some(rect) = active_rect {
-                                        // Keep the active container visible when
-                                        // there are more tabs than fit. The scroll
-                                        // target is renewed each frame until the
-                                        // tab is fully on screen, so resizes and
-                                        // late title changes cannot leave it half
-                                        // hidden.
-                                        let clip = ui.clip_rect();
-                                        let visible = clip.min.x <= rect.min.x
-                                            && rect.max.x <= clip.max.x
-                                            && clip.min.y <= rect.min.y
-                                            && rect.max.y <= clip.max.y;
-                                        if visible {
-                                            *seen_active = active;
-                                        } else {
-                                            ui.scroll_to_rect(rect, None);
-                                        }
-                                    }
+                                if count == 0 {
+                                    ui.label(
+                                        RichText::new("Порожньо")
+                                            .size(11.5)
+                                            .color(theme::MUTED),
+                                    );
                                 }
                             });
-                        });
-
-                    let plus = ui
-                        .add(
-                            Button::new(RichText::new("+").size(17.0))
-                                .frame(false)
-                                .min_size(Vec2::splat(28.0)),
-                        )
-                        .on_hover_text("Новий контейнер (Ctrl+T)");
-                    if plus.clicked() {
-                        actions.push(UiAction::NewTab);
+                        }
                     }
-                },
-            );
+                });
         });
+}
+
+fn folder_row(
+    ui: &mut Ui,
+    container: &Container,
+    tabs: &TabList,
+    renaming: &mut Option<ContainerRename>,
+    actions: &mut Vec<UiAction>,
+) {
+    let tab_count = tabs.tabs_in(container.id).count();
+    let row = ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), FOLDER_HEIGHT),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let chevron = ui
+                .add(
+                    Button::new(RichText::new(if container.collapsed { "▸" } else { "▾" }).size(13.0))
+                        .frame(false)
+                        .min_size(Vec2::splat(18.0)),
+                )
+                .on_hover_text(if container.collapsed {
+                    "Розгорнути папку"
+                } else {
+                    "Згорнути папку"
+                });
+            if chevron.clicked() {
+                actions.push(UiAction::ToggleContainer(container.id));
+            }
+
+            let mut commit: Option<(u64, String)> = None;
+            let mut cancel = false;
+            let editing = renaming
+                .as_ref()
+                .is_some_and(|rename| rename.container_id == container.id);
+            if editing {
+                if let Some(rename) = renaming.as_mut() {
+                    let edit = ui.add(
+                        TextEdit::singleline(&mut rename.text)
+                            .desired_width(105.0)
+                            .font(FontId::proportional(13.0)),
+                    );
+                    if !rename.focus {
+                        edit.request_focus();
+                        rename.focus = true;
+                    }
+                    let enter = ui.input(|input| input.key_pressed(Key::Enter));
+                    let escape = ui.input(|input| input.key_pressed(Key::Escape));
+                    if escape {
+                        cancel = true;
+                    } else if enter || edit.lost_focus() {
+                        commit = Some((rename.container_id, rename.text.trim().to_string()));
+                    }
+                }
+            } else {
+                let name = ui.add(
+                    Button::new(RichText::new(&container.name).size(13.0).color(theme::TEXT))
+                        .frame(false),
+                );
+                if name.clicked() {
+                    actions.push(UiAction::ToggleContainer(container.id));
+                }
+                ui.label(
+                    RichText::new(format!("({tab_count})"))
+                        .size(11.0)
+                        .color(theme::MUTED),
+                );
+            }
+
+            if cancel {
+                *renaming = None;
+            }
+            if let Some((container_id, text)) = commit {
+                *renaming = None;
+                if !text.is_empty() {
+                    actions.push(UiAction::RenameContainer(container_id, text));
+                }
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let plus = ui
+                    .add(
+                        Button::new(RichText::new("+").size(15.0))
+                            .frame(false)
+                            .min_size(Vec2::splat(22.0)),
+                    )
+                    .on_hover_text("Нова вкладка в цій папці");
+                if plus.clicked() {
+                    actions.push(UiAction::NewTabIn(container.id));
+                }
+            });
+        },
+    );
+
+    row.response.context_menu(|ui| {
+        ui.set_min_width(190.0);
+        if ui.button("Нова вкладка").clicked() {
+            actions.push(UiAction::NewTabIn(container.id));
+            ui.close();
+        }
+        if ui.button("Перейменувати…").clicked() {
+            *renaming = Some(ContainerRename {
+                container_id: container.id,
+                text: container.name.clone(),
+                focus: false,
+            });
+            ui.close();
+        }
+        if tabs.containers().len() > 1 {
+            ui.separator();
+            if ui
+                .button(RichText::new("Видалити папку").color(theme::DANGER))
+                .clicked()
+            {
+                actions.push(UiAction::DeleteContainer(container.id));
+                ui.close();
+            }
+        }
+    });
 }
 
 fn tab_title(tab: &TabEntry) -> String {
@@ -125,10 +242,11 @@ fn tab_title(tab: &TabEntry) -> String {
 fn container_tab(
     ui: &mut Ui,
     tab: &TabEntry,
+    containers: &[Container],
     is_active: bool,
     is_paused: bool,
     actions: &mut Vec<UiAction>,
-) -> Rect {
+) {
     let full_title = tab_title(tab);
     let label = truncate_with_ellipsis(&full_title, 24);
     let text_color = if is_paused {
@@ -140,16 +258,15 @@ fn container_tab(
     };
     let galley = ui
         .painter()
-        .layout_no_wrap(label, FontId::proportional(13.5), text_color);
+        .layout_no_wrap(label, FontId::proportional(13.0), text_color);
 
     // Geometry: [pad][dot][gap][title][gap][close button][pad]
-    let pad_left = 11.0;
+    let pad_left = 8.0;
     let dot = 8.0;
-    let gap = 7.0;
+    let gap = 6.0;
     let close_w = 20.0;
     let pad_right = 4.0;
-    let content = galley.size().x + 4.0;
-    let width = (pad_left + dot + gap + content + 4.0 + close_w + pad_right).min(252.0);
+    let width = ui.available_width().max(40.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, TAB_HEIGHT), Sense::click());
     let response = response.on_hover_text(&full_title);
 
@@ -176,7 +293,7 @@ fn container_tab(
     // Colour-coded accent strip on the left edge.
     let accent = theme::container_accent(tab.id);
     let strip = Rect::from_min_max(
-        egui::pos2(rect.left() + 0.0, rect.top() + 5.0),
+        egui::pos2(rect.left(), rect.top() + 5.0),
         egui::pos2(rect.left() + 3.0, rect.bottom() - 5.0),
     );
     painter.rect_filled(
@@ -188,13 +305,22 @@ fn container_tab(
             accent.gamma_multiply(0.55)
         },
     );
-    painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+    painter.rect_stroke(
+        rect,
+        rounding,
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
 
     // Status dot: green = running, amber = paused.
     let status = if is_paused { theme::AMBER } else { theme::GREEN };
     let dot_center = egui::pos2(rect.left() + pad_left + dot / 2.0, rect.center().y);
     if is_active && !is_paused {
-        painter.circle_stroke(dot_center, 5.5, Stroke::new(1.2_f32, status.gamma_multiply(0.4)));
+        painter.circle_stroke(
+            dot_center,
+            5.5,
+            Stroke::new(1.2_f32, status.gamma_multiply(0.4)),
+        );
     }
     painter.circle_filled(
         dot_center,
@@ -235,10 +361,20 @@ fn container_tab(
     };
     let s = 3.3;
     let stroke = Stroke::new(1.5_f32, cross_color);
-    ui.painter()
-        .line_segment([close_center + Vec2::new(-s, -s), close_center + Vec2::new(s, s)], stroke);
-    ui.painter()
-        .line_segment([close_center + Vec2::new(-s, s), close_center + Vec2::new(s, -s)], stroke);
+    ui.painter().line_segment(
+        [
+            close_center + Vec2::new(-s, -s),
+            close_center + Vec2::new(s, s),
+        ],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [
+            close_center + Vec2::new(-s, s),
+            close_center + Vec2::new(s, -s),
+        ],
+        stroke,
+    );
 
     // Clicks.
     if close.clicked() || close.middle_clicked() || response.middle_clicked() {
@@ -275,12 +411,23 @@ fn container_tab(
         }
         if ui
             .button("Дублювати контейнер")
-            .on_hover_text("Відкрити копію цієї вкладки в новому контейнері")
+            .on_hover_text("Відкрити копію цієї вкладки в тій самій папці")
             .clicked()
         {
             actions.push(UiAction::DuplicateTab(tab.id));
             ui.close();
         }
+        ui.menu_button("Перемістити до…", |ui| {
+            for container in containers {
+                if container.id == tab.container_id {
+                    continue;
+                }
+                if ui.button(&container.name).clicked() {
+                    actions.push(UiAction::MoveTab(tab.id, container.id));
+                    ui.close();
+                }
+            }
+        });
         ui.separator();
         if ui
             .button(RichText::new("Зупинити й видалити").color(theme::DANGER))
@@ -291,6 +438,4 @@ fn container_tab(
             ui.close();
         }
     });
-
-    rect
 }
