@@ -821,22 +821,8 @@ impl Running {
 
     /// Opens a new tab with a built-in local page (no WebView).
     fn open_internal_tab(&mut self, page: InternalPage) -> Option<u64> {
-        self.open_internal_tab_in(None, page)
-    }
-
-    fn open_internal_tab_in(&mut self, container: Option<u64>, page: InternalPage) -> Option<u64> {
-        let tab_id = match container {
-            Some(container_id) => self.tabs.open_in(container_id, page.title(), page.url())?,
-            None => self.tabs.open(page.title(), page.url()),
-        };
-        self.pages.reset_view(&self.prefs);
-        self.activate_tab(tab_id);
-        Some(tab_id)
-    }
-
-    /// Adds an internal tab to a folder without activating it (session restore).
-    fn create_internal_tab_in(&mut self, container_id: u64, page: InternalPage) -> Option<u64> {
-        self.tabs.open_in(container_id, page.title(), page.url())
+        let url = Url::parse(page.url()).ok()?;
+        self.open_tab_at(usize::MAX, url, page.title())
     }
 
     /// True when the active container is on pause (`docker pause`).
@@ -891,37 +877,21 @@ impl Running {
         }
     }
 
-    /// Spawns a new container tab with the local start page (the dashboard).
-    fn open_new_tab(&mut self) -> Option<u64> {
-        self.open_new_tab_in(None)
-    }
-
-    fn open_new_tab_in(&mut self, container: Option<u64>) -> Option<u64> {
-        let status = self.start_status(1);
-        let start = start_page::start_url(
-            self.bookmarks.items(),
-            &status,
-            &self.data_dir_label(),
-            &self.prefs.search_url,
-        );
-        match Url::parse(&start) {
-            Ok(url) => self.open_tab_in(container, url, "Нова вкладка"),
-            Err(error) => {
-                log::error!("start page URL is invalid: {error}");
-                None
-            },
-        }
-    }
-
-    fn open_tab(&mut self, url: Url, title: &str) -> Option<u64> {
-        self.open_tab_in(None, url, title)
-    }
-
-    fn open_tab_in(&mut self, container: Option<u64>, url: Url, title: &str) -> Option<u64> {
-        if let Some(page) = pages::internal_page(url.as_str()) {
-            return self.open_internal_tab_in(container, page);
-        }
+    fn spawn_webview(&self, url: Url) -> WebView {
         let pixels_per_point = self.window.scale_factor() as f32;
+        WebViewBuilder::new(&self.servo, self.offscreen.clone())
+            .url(url)
+            .hidpi_scale_factor(Scale::new(pixels_per_point))
+            .delegate(self.delegate.clone())
+            .user_content_manager(self.user_content.clone())
+            .build()
+    }
+
+    /// Adds a tab (WebView or internal page) at `index` without activating it.
+    fn create_tab_at(&mut self, index: usize, url: Url, title: &str) -> Option<u64> {
+        if let Some(page) = pages::internal_page(url.as_str()) {
+            return Some(self.tabs.open_at(index, page.title(), page.url()));
+        }
         // The internal start page has no address of its own; ordinary URLs are
         // known right away (so the address bar, session and duplicate work
         // even before the engine reports UrlChanged).
@@ -930,20 +900,57 @@ impl Running {
         } else {
             url.as_str().to_string()
         };
-        let webview = WebViewBuilder::new(&self.servo, self.offscreen.clone())
-            .url(url)
-            .hidpi_scale_factor(Scale::new(pixels_per_point))
-            .delegate(self.delegate.clone())
-            .user_content_manager(self.user_content.clone())
-            .build();
-        let tab_id = match container {
-            Some(container_id) => self.tabs.open_in(container_id, title, shown)?,
-            None => self.tabs.open(title, shown),
-        };
+        let webview = self.spawn_webview(url);
+        let tab_id = self.tabs.open_at(index, title, shown);
         self.webviews.insert(tab_id, webview);
         self.dirty_pages.insert(tab_id);
+        Some(tab_id)
+    }
+
+    fn open_tab_at(&mut self, index: usize, url: Url, title: &str) -> Option<u64> {
+        let is_internal = pages::internal_page(url.as_str()).is_some();
+        let tab_id = self.create_tab_at(index, url, title)?;
+        if is_internal {
+            self.pages.reset_view(&self.prefs);
+        }
         self.activate_tab(tab_id);
         Some(tab_id)
+    }
+
+    fn start_page_url(&self, extra: usize) -> Option<Url> {
+        let status = self.start_status(extra);
+        let start = start_page::start_url(
+            self.bookmarks.items(),
+            &status,
+            &self.data_dir_label(),
+            &self.prefs.search_url,
+        );
+        match Url::parse(&start) {
+            Ok(url) => Some(url),
+            Err(error) => {
+                log::error!("start page URL is invalid: {error}");
+                None
+            },
+        }
+    }
+
+    /// Spawns a new tab with the local start page at the end of the strip.
+    fn open_new_tab(&mut self) -> Option<u64> {
+        self.open_new_tab_at(usize::MAX)
+    }
+
+    fn open_new_tab_at(&mut self, index: usize) -> Option<u64> {
+        let url = self.start_page_url(1)?;
+        self.open_tab_at(index, url, "Нова вкладка")
+    }
+
+    fn create_start_tab_at(&mut self, index: usize) -> Option<u64> {
+        let url = self.start_page_url(1)?;
+        self.create_tab_at(index, url, "Нова вкладка")
+    }
+
+    fn open_tab(&mut self, url: Url, title: &str) -> Option<u64> {
+        self.open_tab_at(usize::MAX, url, title)
     }
 
     /// Makes `tab_id` the active tab and brings the whole UI in sync with it.
@@ -1050,42 +1057,96 @@ impl Running {
         self.window.request_redraw();
     }
 
-    fn move_tab_to_container(&mut self, tab_id: u64, container_id: u64) {
-        if self.tabs.move_tab(tab_id, container_id) {
+    fn move_stored_tab_to(&mut self, tab_id: u64, container_id: u64, index: usize) {
+        if self.tabs.move_stored_tab(tab_id, container_id, index) {
             self.save_session();
             self.window.request_redraw();
         }
     }
 
-    fn move_tab_to_index(&mut self, tab_id: u64, container_id: u64, index: usize) {
-        if self.tabs.move_tab_to(tab_id, container_id, index) {
+    fn delete_stored_tab(&mut self, tab_id: u64) {
+        if self.tabs.delete_stored(tab_id) {
             self.save_session();
             self.window.request_redraw();
         }
     }
 
-    fn move_container(&mut self, container_id: u64, index: usize) {
-        if self.tabs.move_container(container_id, index) {
-            self.save_session();
-            self.window.request_redraw();
-        }
-    }
-
-    fn delete_container(&mut self, container_id: u64) {
-        let Some(removed) = self.tabs.remove_container(container_id) else {
+    /// Moves an open tab into a container shelf; its WebView is dropped and
+    /// pause is cleared. If it was the last open tab, a fresh start tab opens.
+    fn store_open_tab(&mut self, tab_id: u64, container_id: u64, index: usize) {
+        if !self.tabs.store_tab(tab_id, container_id, index) {
             return;
-        };
-        for tab_id in removed {
-            let webview = self.webviews.remove(&tab_id);
-            self.dirty_pages.remove(&tab_id);
-            self.paused_tabs.remove(&tab_id);
-            self.dialogs.retain(|dialog| dialog.tab_id != tab_id);
-            drop(webview);
         }
+        let removed = self.webviews.remove(&tab_id);
+        self.dirty_pages.remove(&tab_id);
+        self.paused_tabs.remove(&tab_id);
+        self.dialogs.retain(|dialog| dialog.tab_id != tab_id);
         if self.tabs.active_id().is_some() {
             self.after_active_tab_changed();
         } else {
             self.open_new_tab();
+        }
+        drop(removed);
+    }
+
+    fn save_active_tab_to(&mut self, container_id: u64) {
+        if let Some(active) = self.tabs.active_id() {
+            self.store_open_tab(active, container_id, usize::MAX);
+        }
+    }
+
+    /// Opens a stored tab in the top strip, keeping its id. Its page is
+    /// created only now (start, internal or a fresh WebView).
+    fn open_stored_tab(&mut self, stored_id: u64, open_index: usize) {
+        let Some(stored) = self.tabs.stored_tab(stored_id).cloned() else {
+            return;
+        };
+        if !self.tabs.open_stored(stored_id, open_index) {
+            return;
+        }
+        let mut reset_pages = false;
+        if stored.url.is_empty() {
+            self.tabs.set_title(stored_id, "Нова вкладка");
+            self.tabs.set_url(stored_id, "");
+            if let Some(url) = self.start_page_url(0) {
+                let webview = self.spawn_webview(url);
+                self.webviews.insert(stored_id, webview);
+                self.dirty_pages.insert(stored_id);
+            }
+        } else if let Some(page) = pages::internal_page(&stored.url) {
+            self.tabs.set_title(stored_id, page.title());
+            self.tabs.set_url(stored_id, page.url());
+            reset_pages = true;
+        } else {
+            match Url::parse(&stored.url) {
+                Ok(url) => {
+                    let shown = if start_page::is_start_url(url.as_str())
+                        || url.as_str() == "about:blank"
+                    {
+                        String::new()
+                    } else {
+                        stored.url.clone()
+                    };
+                    self.tabs.set_url(stored_id, shown);
+                    let webview = self.spawn_webview(url);
+                    self.webviews.insert(stored_id, webview);
+                    self.dirty_pages.insert(stored_id);
+                },
+                Err(error) => {
+                    log::warn!("cannot open stored tab {:?}: {error}", stored.url);
+                    self.tabs.set_url(stored_id, stored.url.clone());
+                },
+            }
+        }
+        if reset_pages {
+            self.pages.reset_view(&self.prefs);
+        }
+        self.activate_tab(stored_id);
+    }
+
+    fn delete_container(&mut self, container_id: u64) {
+        if self.tabs.remove_container(container_id).is_none() {
+            return;
         }
         self.save_session();
         self.window.request_redraw();
@@ -1192,15 +1253,14 @@ impl Running {
         let Some(tab) = self.tabs.get(tab_id) else {
             return;
         };
-        let container = self.tabs.container_of(tab_id);
         let url = tab.url.clone();
         if url.is_empty() {
             // The start page has no URL of its own: duplicate it as a new tab.
-            self.open_new_tab_in(container);
+            self.open_new_tab();
             return;
         }
         if let Some(page) = pages::internal_page(&url) {
-            self.open_internal_tab_in(container, page);
+            self.open_internal_tab(page);
             return;
         }
         let title = if tab.title.is_empty() {
@@ -1210,11 +1270,11 @@ impl Running {
         };
         match Url::parse(&url) {
             Ok(parsed) => {
-                self.open_tab_in(container, parsed, &title);
+                self.open_tab(parsed, &title);
             },
             Err(error) => {
                 log::warn!("cannot duplicate {url:?}: {error}");
-                self.open_new_tab_in(container);
+                self.open_new_tab();
             },
         }
     }
@@ -1251,19 +1311,31 @@ impl Running {
             .map(|container| SessionContainer {
                 name: container.name.clone(),
                 collapsed: container.collapsed,
-                tabs: self
+                tabs: container
                     .tabs
-                    .tabs_in(container.id)
+                    .iter()
                     .map(|tab| SessionTab {
                         url: tab.url.clone(),
-                        paused: self.paused_tabs.contains(&tab.id),
+                        paused: false,
+                        title: tab.title.clone(),
                     })
                     .collect(),
+            })
+            .collect();
+        let open = self
+            .tabs
+            .tabs()
+            .iter()
+            .map(|tab| SessionTab {
+                url: tab.url.clone(),
+                paused: self.paused_tabs.contains(&tab.id),
+                title: String::new(),
             })
             .collect();
         let session = SessionState {
             containers,
             tabs: Vec::new(),
+            open,
             active: self.tabs.active_index().unwrap_or(0),
         };
         if let Err(error) = session.save_to(&self.data_dir.join("session.json")) {
@@ -1271,14 +1343,14 @@ impl Running {
         }
     }
 
-    /// Restores the container folders and tabs of the previous run. Returns
-    /// false when there is no saved session (first start).
+    /// Restores container shelves and open tabs of the previous run. Returns
+    /// false when there are no open tabs to restore (first start or shelves
+    /// only); the caller then opens a fresh start tab.
     fn restore_session(&mut self) -> bool {
         let session = SessionState::load_from(&self.data_dir.join("session.json"));
         if session.is_empty() {
             return false;
         }
-        let mut opened: Vec<(u64, bool)> = Vec::new();
         let mut collapsed_states: Vec<(u64, bool)> = Vec::new();
         for saved_container in &session.containers {
             // Older builds auto-named folders "Загальна"/"Нова папка":
@@ -1289,30 +1361,41 @@ impl Running {
                 saved_container.name.clone()
             };
             let container_id = self.tabs.create_container(name);
-            collapsed_states.push((container_id, saved_container.collapsed));
-            for item in &saved_container.tabs {
-                let tab_id = if item.url.is_empty() {
-                    self.open_new_tab_in(Some(container_id))
-                } else if let Some(page) = pages::internal_page(&item.url) {
-                    self.create_internal_tab_in(container_id, page)
-                } else {
-                    match Url::parse(&item.url) {
-                        Ok(url) => self.open_tab_in(Some(container_id), url, "Завантаження…"),
-                        Err(error) => {
-                            log::warn!("skipping saved address {:?}: {error}", item.url);
-                            None
-                        },
-                    }
-                };
-                if let Some(id) = tab_id {
-                    if item.paused {
-                        self.paused_tabs.insert(id);
-                    }
-                    opened.push((id, item.paused));
-                }
-            }
             if saved_container.collapsed {
                 self.tabs.set_container_collapsed(container_id, true);
+            }
+            for item in &saved_container.tabs {
+                self.tabs.add_stored(
+                    container_id,
+                    item.title.clone(),
+                    item.url.clone(),
+                );
+            }
+            collapsed_states.push((container_id, saved_container.collapsed));
+        }
+
+        let mut opened: Vec<(u64, bool)> = Vec::new();
+        for item in &session.open {
+            let tab_id = if item.url.is_empty() {
+                self.create_start_tab_at(usize::MAX)
+            } else if pages::internal_page(&item.url).is_some() {
+                Url::parse(&item.url)
+                    .ok()
+                    .and_then(|url| self.create_tab_at(usize::MAX, url, ""))
+            } else {
+                match Url::parse(&item.url) {
+                    Ok(url) => self.create_tab_at(usize::MAX, url, "Завантаження…"),
+                    Err(error) => {
+                        log::warn!("skipping saved address {:?}: {error}", item.url);
+                        None
+                    },
+                }
+            };
+            if let Some(id) = tab_id {
+                if item.paused {
+                    self.paused_tabs.insert(id);
+                }
+                opened.push((id, item.paused));
             }
         }
         if opened.is_empty() {
@@ -1321,8 +1404,6 @@ impl Running {
         let index = session.active.min(opened.len() - 1);
         let (active_id, was_paused) = opened[index];
         self.activate_tab(active_id);
-        // activate_tab expands the active tab's folder; restore the saved
-        // collapsed state afterwards.
         reapply_collapsed_containers(&mut self.tabs, &collapsed_states);
         if was_paused {
             // The active container was paused when the session was saved.
@@ -1805,9 +1886,6 @@ impl Running {
             UiAction::NewTab => {
                 self.open_new_tab();
             },
-            UiAction::NewTabIn(container_id) => {
-                self.open_new_tab_in(Some(container_id));
-            },
             UiAction::ToggleSidebar => {
                 self.prefs.sidebar_collapsed = !self.prefs.sidebar_collapsed;
                 self.save_prefs();
@@ -1846,14 +1924,14 @@ impl Running {
             },
             UiAction::DeleteContainer(container_id) => self.delete_container(container_id),
             UiAction::ToggleContainer(container_id) => self.toggle_container(container_id),
-            UiAction::MoveTab(tab_id, container_id) => {
-                self.move_tab_to_container(tab_id, container_id);
+            UiAction::OpenStored(tab_id, index) => self.open_stored_tab(tab_id, index),
+            UiAction::DeleteStoredTab(tab_id) => self.delete_stored_tab(tab_id),
+            UiAction::StoreTab(tab_id, container_id, index) => {
+                self.store_open_tab(tab_id, container_id, index);
             },
-            UiAction::MoveTabTo(tab_id, container_id, index) => {
-                self.move_tab_to_index(tab_id, container_id, index);
-            },
-            UiAction::MoveContainer(container_id, index) => {
-                self.move_container(container_id, index);
+            UiAction::SaveActiveTabTo(container_id) => self.save_active_tab_to(container_id),
+            UiAction::MoveStoredTab(tab_id, container_id, index) => {
+                self.move_stored_tab_to(tab_id, container_id, index);
             },
             UiAction::ToggleBookmark => self.toggle_bookmark(),
             UiAction::FocusPage => self.enter_page_mode(),
@@ -1914,7 +1992,14 @@ impl Running {
             } = self;
 
             gui.run(window, |ui_root| {
-                // Toolbar + sidebar.
+                // Top tab strip, address toolbar, then the Ship sidebar.
+                ui::tab_bar::show(
+                    ui_root,
+                    tabs,
+                    Some(active_tab),
+                    paused_tabs,
+                    &mut actions,
+                );
                 let suggestions_open = ui::toolbar(
                     ui_root,
                     ui,
@@ -1930,13 +2015,10 @@ impl Running {
                 );
                 ui.suggestions_open = suggestions_open;
                 if !prefs.sidebar_collapsed {
-                    ui::tab_strip(
+                    ui::show_sidebar(
                         ui_root,
                         tabs,
-                        Some(active_tab),
-                        paused_tabs,
                         &mut ui.renaming_container,
-                        &mut ui.dock_drag,
                         &mut actions,
                     );
                 }
@@ -2461,12 +2543,8 @@ mod tests {
     fn restored_collapsed_active_folder_stays_collapsed() {
         let mut tabs = TabList::new();
         let container = tabs.create_container("Згорнута");
-        let tab = tabs.open_in(container, "T", "").unwrap();
+        let _tab = tabs.open("T", "");
         tabs.set_container_collapsed(container, true);
-        // Activation expands the folder; restoring must put the saved
-        // collapsed state back.
-        tabs.activate_id(tab);
-        assert!(!tabs.container(container).unwrap().collapsed);
         reapply_collapsed_containers(&mut tabs, &[(container, true)]);
         assert!(tabs.container(container).unwrap().collapsed);
     }

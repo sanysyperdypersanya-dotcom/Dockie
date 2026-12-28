@@ -6,6 +6,7 @@ pub mod dialogs;
 pub mod dock;
 pub mod pages;
 pub mod palette;
+pub mod tab_bar;
 pub mod theme;
 
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
@@ -19,7 +20,7 @@ use dockie::bookmarks::Bookmarks;
 use dockie::command::Command;
 use dockie::history::History;
 
-pub use dock::tab_strip;
+pub use dock::show_sidebar;
 pub use palette::PaletteState;
 
 pub const TOOLBAR_HEIGHT: f32 = 52.0;
@@ -38,17 +39,6 @@ pub struct ContainerRename {
     pub container_id: u64,
     pub text: String,
     pub focus: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DockDragItem {
-    Tab(u64),
-    Container(u64),
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct DockDrag {
-    pub item: Option<DockDragItem>,
 }
 
 pub struct UiState {
@@ -76,15 +66,12 @@ pub struct UiState {
     pub page_rect: Rect,
     /// Folder being renamed inline in the sidebar.
     pub renaming_container: Option<ContainerRename>,
-    /// Tab or folder currently being dragged in the sidebar.
-    pub dock_drag: DockDrag,
 }
 
 impl Default for UiState {
     fn default() -> Self {
         Self {
             renaming_container: None,
-            dock_drag: DockDrag::default(),
             address_text: String::new(),
             synced_url: String::new(),
             address_dirty: false,
@@ -110,20 +97,23 @@ pub enum UiAction {
     Navigate(String),
     ActivateTab(u64),
     CloseTab(u64),
-    /// Open a new tab (start page) inside the active container folder.
+    /// Open a new tab (start page) at the end of the top tab strip.
     NewTab,
-    /// Open a new tab inside the given container folder.
-    NewTabIn(u64),
     /// Create a new empty container folder under Ship.
     NewContainer,
     RenameContainer(u64, String),
     DeleteContainer(u64),
     ToggleContainer(u64),
-    MoveTab(u64, u64),
-    /// Drag-and-drop: insert a tab into a folder at a specific position.
-    MoveTabTo(u64, u64, usize),
-    /// Drag-and-drop: move a folder to a specific index under Ship.
-    MoveContainer(u64, usize),
+    /// Open a stored tab at a position in the top strip (`usize::MAX` = end).
+    OpenStored(u64, usize),
+    /// Remove a tab from its container shelf.
+    DeleteStoredTab(u64),
+    /// Move an open tab into a container at a position (`usize::MAX` = end).
+    StoreTab(u64, u64, usize),
+    /// Move the active open tab into the end of a container.
+    SaveActiveTabTo(u64),
+    /// Move a stored tab to another container at a position.
+    MoveStoredTab(u64, u64, usize),
     ToggleBookmark,
     /// Put keyboard focus back on the page (the address bar was left empty-handed).
     FocusPage,

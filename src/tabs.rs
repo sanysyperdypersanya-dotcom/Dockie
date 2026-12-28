@@ -1,11 +1,20 @@
-//! Pure model of the tab strip and its container folders. Actual pages
-//! (`WebView`s) live in the app and are keyed by the `id` stored here.
+//! Pure model of the top tab strip and the container shelves. Open tabs live
+//! in the strip; stored tabs live in container folders. Actual pages
+//! (`WebView`s) live in the app and exist only for open tabs.
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredTab {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Container {
     pub id: u64,
     pub name: String,
     pub collapsed: bool,
+    pub tabs: Vec<StoredTab>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,13 +24,11 @@ pub struct TabEntry {
     pub title: String,
     /// Current URL; empty for the built-in start page.
     pub url: String,
-    /// Folder that owns this tab.
-    pub container_id: u64,
 }
 
 #[derive(Clone, Debug)]
 pub struct TabList {
-    /// Tabs in visual order: grouped by container, in container order.
+    /// Open tabs in top strip order.
     tabs: Vec<TabEntry>,
     containers: Vec<Container>,
     active: Option<u64>,
@@ -69,6 +76,7 @@ impl TabList {
             id,
             name: name.into(),
             collapsed: false,
+            tabs: Vec::new(),
         });
         id
     }
@@ -128,81 +136,45 @@ impl TabList {
         Some(container.collapsed)
     }
 
-    /// Removes a folder together with its tabs. The last folder is kept.
+    /// Removes a shelf together with its stored tabs. The last shelf is kept.
+    /// Open tabs and the active tab are unaffected.
     pub fn remove_container(&mut self, id: u64) -> Option<Vec<u64>> {
         let index = self.container_index(id)?;
         if self.containers.len() <= 1 {
             return None;
         }
-        let removed_ids: Vec<u64> = self
-            .tabs
-            .iter()
-            .filter(|tab| tab.container_id == id)
-            .map(|tab| tab.id)
-            .collect();
-        let active_was_removed = self
-            .active
-            .is_some_and(|active| removed_ids.contains(&active));
-        let active_position = self
-            .active
-            .and_then(|active| self.tabs.iter().position(|tab| tab.id == active));
-        self.tabs.retain(|tab| tab.container_id != id);
-        self.containers.remove(index);
-        if active_was_removed {
-            if self.tabs.is_empty() {
-                self.active = None;
-            } else {
-                let position = active_position.unwrap_or(0).min(self.tabs.len() - 1);
-                let next_id = self.tabs[position].id;
-                let container_id = self.tabs[position].container_id;
-                self.active = Some(next_id);
-                if let Some(container) = self.container_mut(container_id) {
-                    container.collapsed = false;
-                }
-            }
-        }
-        Some(removed_ids)
+        let container = self.containers.remove(index);
+        Some(container.tabs.into_iter().map(|tab| tab.id).collect())
     }
 
+    /// Container that owns the stored tab `tab_id`, if any.
     pub fn container_of(&self, tab_id: u64) -> Option<u64> {
-        self.get(tab_id).map(|tab| tab.container_id)
+        self.stored_location(tab_id).map(|(container_id, _)| container_id)
     }
 
-    pub fn tabs_in(&self, container_id: u64) -> impl Iterator<Item = &TabEntry> + '_ {
-        self.tabs
-            .iter()
-            .filter(move |tab| tab.container_id == container_id)
+    pub fn stored_in(&self, container_id: u64) -> &[StoredTab] {
+        self.container(container_id)
+            .map(|container| container.tabs.as_slice())
+            .unwrap_or(&[])
     }
 
-    /// Position just after the last tab of `container_id`.
-    fn container_end_index(&self, container_id: u64) -> usize {
-        let mut index = 0;
+    pub fn stored_location(&self, stored_id: u64) -> Option<(u64, usize)> {
         for container in &self.containers {
-            let count = self
-                .tabs
-                .iter()
-                .filter(|tab| tab.container_id == container.id)
-                .count();
-            if container.id == container_id {
-                return index + count;
+            if let Some(index) = container.tabs.iter().position(|tab| tab.id == stored_id) {
+                return Some((container.id, index));
             }
-            index += count;
         }
-        self.tabs.len()
+        None
     }
 
-    /// Adds a tab at the end of the active folder and makes it active.
-    pub fn open(&mut self, title: impl Into<String>, url: impl Into<String>) -> u64 {
-        let container_id = match self.active_container_id() {
-            Some(id) => id,
-            None => self.ensure_default_container(),
-        };
-        self.open_in(container_id, title, url)
-            .expect("active container exists")
+    pub fn stored_tab(&self, stored_id: u64) -> Option<&StoredTab> {
+        let (container_id, index) = self.stored_location(stored_id)?;
+        self.container(container_id)
+            .and_then(|container| container.tabs.get(index))
     }
 
-    /// Adds a tab to `container_id`, expands the folder and makes it active.
-    pub fn open_in(
+    /// Appends a stored tab to a container shelf without touching open tabs.
+    pub fn add_stored(
         &mut self,
         container_id: u64,
         title: impl Into<String>,
@@ -211,70 +183,149 @@ impl TabList {
         if self.container_index(container_id).is_none() {
             return None;
         }
-        if let Some(container) = self.container_mut(container_id) {
-            container.collapsed = false;
+        let id = self.next_id;
+        self.next_id += 1;
+        let container = self.container_mut(container_id)?;
+        container.tabs.push(StoredTab {
+            id,
+            title: title.into(),
+            url: url.into(),
+        });
+        Some(id)
+    }
+
+    /// Adds an open tab at `index` (clamped) and makes it active.
+    pub fn open_at(
+        &mut self,
+        index: usize,
+        title: impl Into<String>,
+        url: impl Into<String>,
+    ) -> u64 {
+        if self.containers.is_empty() {
+            self.ensure_default_container();
         }
         let id = self.next_id;
         self.next_id += 1;
-        let index = self.container_end_index(container_id);
+        let index = index.min(self.tabs.len());
         self.tabs.insert(
             index,
             TabEntry {
                 id,
                 title: title.into(),
                 url: url.into(),
-                container_id,
             },
         );
         self.active = Some(id);
-        Some(id)
+        id
     }
 
-    pub fn move_tab(&mut self, tab_id: u64, target_container_id: u64) -> bool {
-        self.move_tab_to(tab_id, target_container_id, usize::MAX)
+    /// Adds a tab at the end of the top strip and makes it active.
+    pub fn open(&mut self, title: impl Into<String>, url: impl Into<String>) -> u64 {
+        self.open_at(usize::MAX, title, url)
     }
 
-    /// Moves a tab to `target_container_id` at `index` (position among the
-    /// target folder's tabs after the tab has been removed; clamped).
-    pub fn move_tab_to(
-        &mut self,
-        tab_id: u64,
-        target_container_id: u64,
-        index: usize,
-    ) -> bool {
-        if self.container_index(target_container_id).is_none() {
-            return false;
-        }
-        let Some(index_in_tabs) = self.index_of(tab_id) else {
+    /// Moves an open tab to `index` (clamped, after removal); active stays.
+    pub fn move_open_tab(&mut self, tab_id: u64, index: usize) -> bool {
+        let Some(position) = self.index_of(tab_id) else {
             return false;
         };
-        let mut tab = self.tabs.remove(index_in_tabs);
-        tab.container_id = target_container_id;
-        let target_tab_ids: Vec<u64> = self
-            .tabs
-            .iter()
-            .filter(|tab| tab.container_id == target_container_id)
-            .map(|tab| tab.id)
-            .collect();
-        let index = index.min(target_tab_ids.len());
-        let insert_at = if target_tab_ids.is_empty() {
-            self.container_end_index(target_container_id)
-        } else if index >= target_tab_ids.len() {
-            self.index_of(target_tab_ids[target_tab_ids.len() - 1])
-                .expect("target tab exists")
-                + 1
-        } else {
-            self.index_of(target_tab_ids[index]).expect("target tab exists")
-        };
-        self.tabs.insert(insert_at, tab);
-        if let Some(container) = self.container_mut(target_container_id) {
-            container.collapsed = false;
-        }
+        let tab = self.tabs.remove(position);
+        let index = index.min(self.tabs.len());
+        self.tabs.insert(index, tab);
         true
     }
 
-    /// Moves a folder to `target_index` among the folders under `Ship`
-    /// (clamped) and re-groups the flat tab list accordingly.
+    /// Moves an open tab into a container shelf, closing it from the strip.
+    /// If it was active, the right neighbour becomes active, else the left,
+    /// else there is no active tab.
+    pub fn store_tab(&mut self, tab_id: u64, container_id: u64, index: usize) -> bool {
+        if self.container_index(container_id).is_none() {
+            return false;
+        }
+        let Some(position) = self.index_of(tab_id) else {
+            return false;
+        };
+        let tab = self.tabs.remove(position);
+        if self.active == Some(tab.id) {
+            self.active = if self.tabs.is_empty() {
+                None
+            } else {
+                Some(self.tabs[position.min(self.tabs.len() - 1)].id)
+            };
+        }
+        let Some(container) = self.container_mut(container_id) else {
+            return false;
+        };
+        let target_index = index.min(container.tabs.len());
+        container.tabs.insert(
+            target_index,
+            StoredTab {
+                id: tab.id,
+                title: tab.title,
+                url: tab.url,
+            },
+        );
+        container.collapsed = false;
+        true
+    }
+
+    /// Opens a stored tab at `open_index` in the strip, keeping its id and
+    /// making it active. Returns false when the stored tab does not exist.
+    pub fn open_stored(&mut self, stored_id: u64, open_index: usize) -> bool {
+        let Some((container_id, position)) = self.stored_location(stored_id) else {
+            return false;
+        };
+        let Some(container) = self.container_mut(container_id) else {
+            return false;
+        };
+        let stored = container.tabs.remove(position);
+        let open_index = open_index.min(self.tabs.len());
+        self.tabs.insert(
+            open_index,
+            TabEntry {
+                id: stored.id,
+                title: stored.title,
+                url: stored.url,
+            },
+        );
+        self.active = Some(stored.id);
+        true
+    }
+
+    /// Moves a stored tab to `target_container_id` at `index` (clamped),
+    /// expanding the target shelf.
+    pub fn move_stored_tab(&mut self, stored_id: u64, target_container_id: u64, index: usize) -> bool {
+        if self.container_index(target_container_id).is_none() {
+            return false;
+        }
+        let Some((source_container_id, position)) = self.stored_location(stored_id) else {
+            return false;
+        };
+        let Some(source) = self.container_mut(source_container_id) else {
+            return false;
+        };
+        let stored = source.tabs.remove(position);
+        let Some(target) = self.container_mut(target_container_id) else {
+            return false;
+        };
+        let index = index.min(target.tabs.len());
+        target.tabs.insert(index, stored);
+        target.collapsed = false;
+        true
+    }
+
+    pub fn delete_stored(&mut self, stored_id: u64) -> bool {
+        let Some((container_id, position)) = self.stored_location(stored_id) else {
+            return false;
+        };
+        let Some(container) = self.container_mut(container_id) else {
+            return false;
+        };
+        container.tabs.remove(position);
+        true
+    }
+
+    /// Moves a folder to `target_index` among the folders under Ship.
     pub fn move_container(&mut self, container_id: u64, target_index: usize) -> bool {
         let Some(from) = self.container_index(container_id) else {
             return false;
@@ -282,21 +333,10 @@ impl TabList {
         let container = self.containers.remove(from);
         let to = target_index.min(self.containers.len());
         self.containers.insert(to, container);
-        let mut reordered = Vec::with_capacity(self.tabs.len());
-        for container in &self.containers {
-            for tab in self
-                .tabs
-                .iter()
-                .filter(|tab| tab.container_id == container.id)
-            {
-                reordered.push(tab.clone());
-            }
-        }
-        self.tabs = reordered;
         true
     }
 
-    /// Activates the tab at `index`. Returns false if there is no such tab.
+    /// Activates the open tab at `index`. Returns false if there is no such tab.
     pub fn activate(&mut self, index: usize) -> bool {
         let Some(tab) = self.tabs.get(index) else {
             return false;
@@ -309,15 +349,11 @@ impl TabList {
         let Some(index) = self.index_of(id) else {
             return false;
         };
-        let container_id = self.tabs[index].container_id;
-        self.active = Some(id);
-        if let Some(container) = self.container_mut(container_id) {
-            container.collapsed = false;
-        }
+        self.active = Some(self.tabs[index].id);
         true
     }
 
-    /// Closes the tab at `index` and returns its id.
+    /// Closes the open tab at `index` and returns its id.
     /// If it was active, the right neighbour becomes active, or the left one
     /// when the closed tab was the last.
     pub fn close(&mut self, index: usize) -> Option<u64> {
@@ -326,17 +362,12 @@ impl TabList {
         }
         let removed = self.tabs.remove(index);
         if self.active == Some(removed.id) {
-            if self.tabs.is_empty() {
-                self.active = None;
+            self.active = if self.tabs.is_empty() {
+                None
             } else {
                 let position = index.min(self.tabs.len() - 1);
-                let next_id = self.tabs[position].id;
-                let container_id = self.tabs[position].container_id;
-                self.active = Some(next_id);
-                if let Some(container) = self.container_mut(container_id) {
-                    container.collapsed = false;
-                }
-            }
+                Some(self.tabs[position].id)
+            };
         }
         Some(removed.id)
     }
@@ -351,65 +382,36 @@ impl TabList {
         self.close(index)
     }
 
-    /// Tabs in shortcut order: expanded folders' tabs plus the active tab
-    /// even when its folder is collapsed.
-    fn visible_tab_ids(&self) -> Vec<u64> {
-        let mut ids = Vec::new();
-        for container in &self.containers {
-            if container.collapsed {
-                if let Some(active) = self.active {
-                    if self
-                        .tabs
-                        .iter()
-                        .any(|tab| tab.id == active && tab.container_id == container.id)
-                    {
-                        ids.push(active);
-                    }
-                }
-            } else {
-                ids.extend(
-                    self.tabs
-                        .iter()
-                        .filter(|tab| tab.container_id == container.id)
-                        .map(|tab| tab.id),
-                );
-            }
-        }
-        ids
-    }
-
     /// Switches to the next tab, wrapping around. Returns its id.
     pub fn next(&mut self) -> Option<u64> {
-        let order = self.visible_tab_ids();
-        if order.is_empty() {
+        if self.tabs.is_empty() {
             return None;
         }
         let position = self
             .active
-            .and_then(|active| order.iter().position(|id| *id == active));
+            .and_then(|active| self.index_of(active));
         let next_position = match position {
-            Some(position) => (position + 1) % order.len(),
+            Some(position) => (position + 1) % self.tabs.len(),
             None => 0,
         };
-        let next_id = order[next_position];
+        let next_id = self.tabs[next_position].id;
         self.activate_id(next_id);
         Some(next_id)
     }
 
     /// Switches to the previous tab, wrapping around. Returns its id.
     pub fn prev(&mut self) -> Option<u64> {
-        let order = self.visible_tab_ids();
-        if order.is_empty() {
+        if self.tabs.is_empty() {
             return None;
         }
         let position = self
             .active
-            .and_then(|active| order.iter().position(|id| *id == active));
+            .and_then(|active| self.index_of(active));
         let prev_position = match position {
-            Some(position) => (position + order.len() - 1) % order.len(),
-            None => order.len() - 1,
+            Some(position) => (position + self.tabs.len() - 1) % self.tabs.len(),
+            None => self.tabs.len() - 1,
         };
-        let prev_id = order[prev_position];
+        let prev_id = self.tabs[prev_position].id;
         self.activate_id(prev_id);
         Some(prev_id)
     }
@@ -417,25 +419,16 @@ impl TabList {
     /// `Ctrl+1`..`Ctrl+8` select the tab by number, `Ctrl+9` selects the last
     /// tab. Numbers without a tab do nothing and return None.
     pub fn select_shortcut(&mut self, number: usize) -> Option<u64> {
-        let order = self.visible_tab_ids();
         let index = match number {
             1..=8 => number - 1,
-            9 => order.len().checked_sub(1)?,
+            9 => self.tabs.len().checked_sub(1)?,
             _ => return None,
         };
-        let id = *order.get(index)?;
+        let id = self.tabs.get(index)?.id;
         if self.activate_id(id) {
             Some(id)
         } else {
             None
-        }
-    }
-
-    pub fn active_container_id(&self) -> Option<u64> {
-        if let Some(tab) = self.active() {
-            Some(tab.container_id)
-        } else {
-            self.containers.first().map(|container| container.id)
         }
     }
 
@@ -502,6 +495,26 @@ mod tests {
         list.tabs().iter().map(|tab| tab.id).collect()
     }
 
+    fn stored_ids(list: &TabList, container_id: u64) -> Vec<u64> {
+        list.stored_in(container_id)
+            .iter()
+            .map(|tab| tab.id)
+            .collect()
+    }
+
+    #[test]
+    fn open_tabs_are_only_in_top_strip_and_open_creates_default_container() {
+        let mut tabs = TabList::new();
+        let a = tabs.open("A", "https://a/");
+        let b = tabs.open("B", "https://b/");
+        assert_eq!(tabs.containers().len(), 1);
+        assert_eq!(tabs.containers()[0].name, "container 1");
+        assert!(tabs.containers()[0].tabs.is_empty());
+        assert_eq!(ids(&tabs), vec![a, b]);
+        assert_eq!(tabs.active_id(), Some(b));
+        assert_eq!(tabs.container_of(b), None);
+    }
+
     #[test]
     fn open_appends_and_activates() {
         let mut tabs = TabList::new();
@@ -513,6 +526,18 @@ mod tests {
     }
 
     #[test]
+    fn open_at_inserts_at_clamped_position_and_activates() {
+        let mut tabs = TabList::new();
+        let a = tabs.open("A", "");
+        let b = tabs.open("B", "");
+        let c = tabs.open_at(0, "C", "");
+        assert_eq!(ids(&tabs), vec![c, a, b]);
+        assert_eq!(tabs.active_id(), Some(c));
+        let d = tabs.open_at(99, "D", "");
+        assert_eq!(ids(&tabs), vec![c, a, b, d]);
+    }
+
+    #[test]
     fn closing_active_tab_prefers_right_then_left() {
         let mut tabs = TabList::new();
         let a = tabs.open("A", "");
@@ -520,9 +545,7 @@ mod tests {
         let c = tabs.open("C", "");
         tabs.activate_id(b);
         assert_eq!(tabs.close_active(), Some(b));
-        // Right neighbour C is now active.
         assert_eq!(tabs.active_id(), Some(c));
-        // Close C (last): left neighbour A becomes active.
         assert_eq!(tabs.close_active(), Some(c));
         assert_eq!(tabs.active_id(), Some(a));
         assert_eq!(tabs.close_active(), Some(a));
@@ -538,10 +561,8 @@ mod tests {
         let b = tabs.open("B", "");
         let c = tabs.open("C", "");
         tabs.activate_id(c);
-        // Close a tab to the left: C stays active.
         assert_eq!(tabs.close(0), Some(a));
         assert_eq!(tabs.active_id(), Some(c));
-        // Close a tab to the right of active: active stays.
         tabs.activate_id(b);
         let d = tabs.open("D", "");
         tabs.activate_id(b);
@@ -574,10 +595,8 @@ mod tests {
         let c = tabs.open("C", "");
         assert_eq!(tabs.select_shortcut(1), Some(a));
         assert_eq!(tabs.select_shortcut(2), Some(b));
-        // No fourth tab: nothing changes.
         assert_eq!(tabs.select_shortcut(4), None);
         assert_eq!(tabs.active_id(), Some(b));
-        // Ctrl+3 selects the third tab, Ctrl+9 the last.
         assert_eq!(tabs.select_shortcut(3), Some(c));
         assert_eq!(tabs.select_shortcut(1), Some(a));
         assert_eq!(tabs.select_shortcut(9), Some(c));
@@ -608,106 +627,142 @@ mod tests {
     }
 
     #[test]
-    fn new_list_has_no_containers_and_open_creates_default() {
+    fn store_tab_moves_open_tab_to_container_and_updates_active() {
         let mut tabs = TabList::new();
-        assert!(tabs.containers().is_empty());
-        let id = tabs.open("A", "");
-        assert_eq!(tabs.containers().len(), 1);
-        assert_eq!(tabs.containers()[0].name, "container 1");
-        assert_eq!(tabs.container_of(id), Some(tabs.containers()[0].id));
+        let a = tabs.open("A", "https://a/");
+        let b = tabs.open("B", "https://b/");
+        let c = tabs.open("C", "https://c/");
+        let shelf = tabs.create_container("Полиця");
+        assert!(tabs.store_tab(c, shelf, usize::MAX));
+        assert_eq!(ids(&tabs), vec![a, b]);
+        assert_eq!(tabs.active_id(), Some(b));
+        let stored = tabs.stored_tab(c).unwrap();
+        assert_eq!(
+            (stored.title.as_str(), stored.url.as_str()),
+            ("C", "https://c/")
+        );
+        assert!(!tabs.container(shelf).unwrap().collapsed);
+        assert!(tabs.store_tab(b, shelf, 0));
+        assert_eq!(stored_ids(&tabs, shelf), vec![b, c]);
+        assert_eq!(tabs.active_id(), Some(a));
+        assert!(tabs.store_tab(a, shelf, usize::MAX));
+        assert_eq!(tabs.active_id(), None);
+        assert!(tabs.is_empty());
+        assert_eq!(stored_ids(&tabs, shelf), vec![b, c, a]);
+        assert!(!tabs.store_tab(999, shelf, 0));
+        assert!(!tabs.store_tab(shelf, 999, 0));
+    }
+
+    #[test]
+    fn storing_active_middle_tab_prefers_right_then_left() {
+        let mut tabs = TabList::new();
+        let a = tabs.open("A", "");
+        let b = tabs.open("B", "");
+        let c = tabs.open("C", "");
+        let shelf = tabs.create_container("Полиця");
+        tabs.activate_id(b);
+        assert!(tabs.store_tab(b, shelf, 0));
+        assert_eq!(tabs.active_id(), Some(c));
+        tabs.activate_id(a);
+        assert!(tabs.store_tab(a, shelf, 0));
+        assert_eq!(tabs.active_id(), Some(c));
+        tabs.activate_id(c);
+        assert!(tabs.store_tab(c, shelf, 0));
+        assert_eq!(tabs.active_id(), None);
+    }
+
+    #[test]
+    fn store_tab_expands_collapsed_container() {
+        let mut tabs = TabList::new();
+        let a = tabs.open("A", "");
+        let shelf = tabs.create_container("Полиця");
+        tabs.set_container_collapsed(shelf, true);
+        assert!(tabs.store_tab(a, shelf, 0));
+        assert!(!tabs.container(shelf).unwrap().collapsed);
+    }
+
+    #[test]
+    fn open_stored_inserts_at_index_activates_and_keeps_id() {
+        let mut tabs = TabList::new();
+        let a = tabs.open("A", "https://a/");
+        let b = tabs.open("B", "https://b/");
+        let shelf = tabs.create_container("Полиця");
+        assert!(tabs.store_tab(a, shelf, usize::MAX));
+        assert_eq!(tabs.active_id(), Some(b));
+        assert!(tabs.open_stored(a, 0));
+        assert!(tabs.stored_tab(a).is_none());
+        assert_eq!(ids(&tabs), vec![a, b]);
+        assert_eq!(tabs.active_id(), Some(a));
+        assert!(!tabs.open_stored(a, 0));
+        assert!(!tabs.open_stored(999, 0));
+        assert_eq!(ids(&tabs), vec![a, b]);
+    }
+
+    #[test]
+    fn stored_tabs_reorder_move_between_containers_and_delete() {
+        let mut tabs = TabList::new();
+        let a = tabs.open("A", "");
+        let b = tabs.open("B", "");
+        let c = tabs.open("C", "");
+        let one = tabs.create_container("Одна");
+        let two = tabs.create_container("Друга");
+        tabs.store_tab(a, one, 0);
+        tabs.store_tab(b, one, 0);
+        tabs.store_tab(c, two, 0);
+        assert_eq!(tabs.stored_location(a), Some((one, 1)));
+        assert_eq!(tabs.stored_location(c), Some((two, 0)));
+        assert!(tabs.move_stored_tab(b, one, 1));
+        assert_eq!(stored_ids(&tabs, one), vec![a, b]);
+        assert!(tabs.move_stored_tab(b, two, 0));
+        assert_eq!(stored_ids(&tabs, one), vec![a]);
+        assert_eq!(stored_ids(&tabs, two), vec![b, c]);
+        assert!(tabs.delete_stored(b));
+        assert!(tabs.stored_tab(b).is_none());
+        assert!(!tabs.delete_stored(b));
+        assert!(!tabs.move_stored_tab(999, two, 0));
+        assert!(!tabs.move_stored_tab(a, 999, 0));
+        assert!(tabs.stored_in(999).is_empty());
+    }
+
+    #[test]
+    fn add_stored_appends_without_changing_open_tabs_or_active() {
+        let mut tabs = TabList::new();
+        let a = tabs.open("A", "");
+        let shelf = tabs.create_container("Полиця");
+        let stored = tabs.add_stored(shelf, "Saved", "https://saved/").unwrap();
+        assert_eq!(tabs.stored_tab(stored).unwrap().title, "Saved");
+        assert_eq!(tabs.active_id(), Some(a));
+        assert_eq!(tabs.stored_location(stored), Some((shelf, 0)));
+        assert!(tabs.add_stored(999, "X", "https://x/").is_none());
+    }
+
+    #[test]
+    fn move_open_tab_reorders_without_changing_active_or_containers() {
+        let mut tabs = TabList::new();
+        let a = tabs.open("A", "");
+        let b = tabs.open("B", "");
+        let c = tabs.open("C", "");
+        assert!(tabs.move_open_tab(c, 0));
+        assert_eq!(ids(&tabs), vec![c, a, b]);
+        assert_eq!(tabs.active_id(), Some(c));
+        assert!(tabs.move_open_tab(a, 99));
+        assert_eq!(ids(&tabs), vec![c, b, a]);
+        assert!(!tabs.move_open_tab(999, 0));
     }
 
     #[test]
     fn new_containers_get_numbered_default_names() {
         let mut tabs = TabList::new();
-        let first = tabs.open("A", "");
-        let first_id = tabs.container_of(first).unwrap();
+        tabs.open("A", "");
+        let first_id = tabs.containers()[0].id;
         assert_eq!(tabs.container(first_id).unwrap().name, "container 1");
-        let second_name = tabs.next_container_name();
-        assert_eq!(second_name, "container 2");
-        let second = tabs.create_container(second_name);
+        assert_eq!(tabs.next_container_name(), "container 2");
+        let second = tabs.create_container(tabs.next_container_name());
         assert_eq!(tabs.container(second).unwrap().name, "container 2");
         assert!(tabs.rename_container(second, "Робота"));
-        let third_name = tabs.next_container_name();
-        assert_eq!(third_name, "container 3");
+        assert_eq!(tabs.next_container_name(), "container 3");
         assert!(tabs.rename_container(first_id, "Читання"));
         assert_eq!(tabs.next_container_name(), "container 3");
-    }
-
-    #[test]
-    fn open_in_puts_tab_in_container_and_expands_it() {
-        let mut tabs = TabList::new();
-        let work = tabs.create_container("Робота");
-        let reading = tabs.create_container("Читання");
-        let b = tabs.open_in(work, "B", "").unwrap();
-        assert_eq!(tabs.container_of(b), Some(work));
-        tabs.activate_id(b);
-        tabs.set_container_collapsed(reading, true);
-        let a = tabs.open_in(reading, "A", "").unwrap();
-        assert_eq!(tabs.container_of(a), Some(reading));
-        assert!(!tabs.container(reading).unwrap().collapsed);
-        let c = tabs.open("C", "");
-        assert_eq!(tabs.container_of(c), Some(reading));
-    }
-
-    #[test]
-    fn move_tab_keeps_active_and_moves_to_end_of_target() {
-        let mut tabs = TabList::new();
-        let a = tabs.open("A", "");
-        let b = tabs.open("B", "");
-        let c = tabs.open("C", "");
-        let other = tabs.create_container("Інша");
-        assert!(tabs.move_tab(b, other));
-        assert_eq!(ids(&tabs), vec![a, c, b]);
-        assert_eq!(tabs.container_of(b), Some(other));
-        assert_eq!(tabs.active_id(), Some(c));
-        assert!(!tabs.move_tab(999, other));
-    }
-
-    #[test]
-    fn activate_expands_collapsed_container() {
-        let mut tabs = TabList::new();
-        let other = tabs.create_container("Інша");
-        let hidden = tabs.open_in(other, "H", "").unwrap();
-        tabs.set_container_collapsed(other, true);
-        assert!(tabs.activate_id(hidden));
-        assert!(!tabs.container(other).unwrap().collapsed);
-        assert_eq!(tabs.active_id(), Some(hidden));
-        assert_eq!(tabs.active_container_id(), Some(other));
-    }
-
-    #[test]
-    fn remove_container_closes_its_tabs_and_activates_neighbour() {
-        let mut tabs = TabList::new();
-        let a = tabs.open("A", "");
-        let second = tabs.create_container("Друга");
-        let b = tabs.open_in(second, "B", "").unwrap();
-        tabs.activate_id(a);
-        let c = tabs.open("C", "");
-        assert_eq!(tabs.container_of(c), Some(tabs.container_of(a).unwrap()));
-        tabs.activate_id(b);
-        let removed = tabs.remove_container(second).unwrap();
-        assert_eq!(removed, vec![b]);
-        assert_eq!(tabs.container_of(b), None);
-        assert_eq!(tabs.active_id(), Some(c));
-        assert!(tabs.remove_container(tabs.containers()[0].id).is_none());
-    }
-
-    #[test]
-    fn shortcuts_follow_visible_order() {
-        let mut tabs = TabList::new();
-        let a = tabs.open("A", "");
-        let closed = tabs.create_container("Згорнута");
-        let hidden = tabs.open_in(closed, "H", "").unwrap();
-        tabs.activate_id(a);
-        let b = tabs.open("B", "");
-        tabs.set_container_collapsed(closed, true);
-        tabs.activate_id(a);
-        assert_eq!(tabs.next(), Some(b));
-        assert_eq!(tabs.next(), Some(a));
-        assert_eq!(tabs.select_shortcut(2), Some(b));
-        assert_eq!(tabs.select_shortcut(9), Some(b));
-        let _ = hidden;
     }
 
     #[test]
@@ -723,41 +778,34 @@ mod tests {
     }
 
     #[test]
-    fn move_tab_to_inserts_at_position_and_reorders() {
+    fn remove_container_deletes_only_its_stored_tabs() {
         let mut tabs = TabList::new();
         let a = tabs.open("A", "");
+        let one = tabs.containers()[0].id;
+        let two = tabs.create_container("Друга");
         let b = tabs.open("B", "");
-        let c = tabs.open("C", "");
-        let default = tabs.container_of(a).unwrap();
-        assert!(tabs.move_tab_to(c, default, 1));
-        assert_eq!(ids(&tabs), vec![a, c, b]);
-        assert_eq!(tabs.active_id(), Some(c));
-        let other = tabs.create_container("Інша");
-        assert!(tabs.move_tab_to(a, other, 0));
-        assert_eq!(tabs.container_of(a), Some(other));
-        assert_eq!(ids(&tabs), vec![c, b, a]);
-        // Clamped append into an empty folder.
-        assert!(tabs.move_tab_to(b, other, 99));
-        assert_eq!(ids(&tabs), vec![c, a, b]);
-        assert!(!tabs.move_tab_to(999, other, 0));
+        tabs.store_tab(b, two, 0);
+        let removed = tabs.remove_container(two).unwrap();
+        assert_eq!(removed, vec![b]);
+        assert_eq!(tabs.active_id(), Some(a));
+        assert!(tabs.container(two).is_none());
+        assert!(tabs.remove_container(one).is_none());
     }
 
     #[test]
-    fn move_container_reorders_folders_and_flat_tabs() {
+    fn move_container_reorders_folders_and_keeps_stored_tabs() {
         let mut tabs = TabList::new();
         let first = tabs.create_container("Перша");
         let second = tabs.create_container("Друга");
-        let a = tabs.open_in(first, "A", "").unwrap();
-        let b = tabs.open_in(second, "B", "").unwrap();
-        let c = tabs.open_in(second, "C", "").unwrap();
+        let a = tabs.open("A", "");
+        let b = tabs.open("B", "");
+        tabs.store_tab(a, first, 0);
+        tabs.store_tab(b, second, 0);
         assert!(tabs.move_container(second, 0));
         let names: Vec<&str> = tabs.containers().iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["Друга", "Перша"]);
-        assert_eq!(ids(&tabs), vec![b, c, a]);
-        assert_eq!(tabs.active_id(), Some(c));
-        assert!(tabs.move_container(first, 99));
-        let names: Vec<&str> = tabs.containers().iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(names, vec!["Друга", "Перша"]);
+        assert_eq!(stored_ids(&tabs, second), vec![b]);
+        assert_eq!(stored_ids(&tabs, first), vec![a]);
         assert!(!tabs.move_container(999, 0));
     }
 }
