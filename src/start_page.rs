@@ -70,10 +70,8 @@ pub fn images_section_html(bookmarks: &[Bookmark]) -> String {
 }
 
 /// Builds the `data:text/html;charset=utf-8,...` URL of the start page.
-pub fn start_url(bookmarks: &[Bookmark], status: &StartStatus, data_dir: &str) -> String {
+pub fn start_url(bookmarks: &[Bookmark], _status: &StartStatus, data_dir: &str) -> String {
     let images_section = images_section_html(bookmarks);
-
-    let paused_style = if status.paused > 0 { "inline-flex" } else { "none" };
 
     let html = format!(
         "<!doctype html>\
@@ -82,16 +80,15 @@ pub fn start_url(bookmarks: &[Bookmark], status: &StartStatus, data_dir: &str) -
 <title>Нова вкладка</title>\
 <style>\
 :root{{--bg:#0b1a2b;--surface:#102338;--surface2:#17304a;--border:#223f5a;--border2:#34556f;\
---accent:#0db7ed;--green:#4cc38a;--amber:#d89b4b;--text:#e8f1f8;--secondary:#9fb3c8;--muted:#7f9ab3;\
+--accent:#0db7ed;--text:#e8f1f8;--secondary:#9fb3c8;--muted:#7f9ab3;\
 --mono:Consolas,\"Cascadia Mono\",monospace}}\
 *{{box-sizing:border-box}}\
 html,body{{min-height:100%}}\
 body{{margin:0;font-family:\"Segoe UI\",system-ui,-apple-system,sans-serif;color:var(--text);\
 background:var(--bg);font-size:14px;line-height:1.5}}\
-.brand{{max-width:1040px;margin:0 auto;padding:48px 48px 0;display:flex;flex-direction:column;\
-align-items:center;gap:4px;text-align:center}}\
+.brand{{max-width:1040px;margin:0 auto;padding:48px 48px 0;display:flex;\
+justify-content:center;text-align:center}}\
 .wordmark{{font-size:20px;font-weight:600;color:var(--text)}}\
-.tagline{{font-size:13px;color:var(--muted)}}\
 main{{max-width:1040px;margin:0 auto;padding:24px 48px 28px;min-height:calc(100vh - 96px);\
 display:flex;flex-direction:column}}\
 .launch{{max-width:680px;margin:0 auto;text-align:center}}\
@@ -104,13 +101,6 @@ input[type=search]:focus{{border-color:var(--accent)}}\
 button{{font:inherit;font-size:15px;font-weight:500;height:48px;padding:0 20px;border:1px solid transparent;\
 border-radius:10px;cursor:pointer;color:#04121f;background:var(--accent)}}\
 button:hover{{background:#3cc6f2}}\
-.status-row{{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px 16px;margin-top:16px;\
-color:var(--secondary);font-size:13px}}\
-.status{{display:inline-flex;align-items:center;gap:8px}}\
-.dot{{width:6px;height:6px;border-radius:50%;flex:none}}\
-.dot.green{{background:var(--green)}}\
-.dot.amber{{background:var(--amber)}}\
-.local-note{{color:var(--muted)}}\
 section.images{{margin:48px auto 0;width:100%;max-width:860px}}\
 .sec-head{{display:flex;align-items:baseline;gap:12px;margin:0 0 12px}}\
 h2{{font-size:14px;font-weight:500;margin:0;color:var(--text)}}\
@@ -134,19 +124,13 @@ code{{font-family:var(--mono);font-size:12px;color:var(--secondary)}}\
 .kbd{{font-family:var(--mono);font-size:11px;color:var(--secondary);background:var(--surface);\
 border:1px solid var(--border);border-radius:4px;padding:1px 6px}}\
 </style></head><body>\
-<header class=\"brand\"><span class=\"wordmark\">Dockie</span>\
-<span class=\"tagline\">локальний браузер · вкладки в папках Ship</span></header>\
+<header class=\"brand\"><span class=\"wordmark\">Dockie</span></header>\
 <main>\
 <section class=\"launch\">\
 <h1>Нова вкладка</h1>\
 <form class=\"search\" action=\"https://duckduckgo.com/\" method=\"get\">\
 <input type=\"search\" name=\"q\" placeholder=\"Пошук або адреса\" autocomplete=\"off\" autofocus>\
 <button type=\"submit\">Знайти</button></form>\
-<div class=\"status-row\">\
-<span class=\"status\" title=\"Скільки вкладок зараз працює\"><span class=\"dot green\"></span><span id=\"c-count\">{running_label}</span></span>\
-<span class=\"status\" id=\"c-paused-wrap\" style=\"display:{paused_style}\" title=\"Вкладки на паузі не отримують ввід і не малюються\"><span class=\"dot amber\"></span><span id=\"c-paused\">{paused_text}</span></span>\
-<span class=\"local-note\" title=\"Dockie не має акаунтів, телеметрії чи серверних сервісів і не звертається до мережі, доки ви самі не відкриєте сайт\">лише локально · без акаунтів і телеметрії</span>\
-</div>\
 </section>\
 <section class=\"images\" id=\"c-images\">{images_section}</section>\
 <footer class=\"local\">\
@@ -154,8 +138,6 @@ border:1px solid var(--border);border-radius:4px;padding:1px 6px}}\
 <span>Команда <code>volume</code> у палітрі <span class=\"kbd\">Ctrl+K</span></span>\
 </footer>\
 </main></body></html>",
-        running_label = escape_html(&containers_label(status.running)),
-        paused_text = escape_html(&paused_label(status.paused)),
         data_dir = escape_html(data_dir),
     );
 
@@ -229,8 +211,9 @@ mod tests {
         let decoded = percent_decode(html);
         assert!(decoded.contains("name=\"q\""));
         assert!(decoded.contains("https://duckduckgo.com/"));
-        assert!(decoded.contains("1 вкладка працює"));
-        assert!(decoded.contains("лише локально"));
+        assert!(!decoded.contains("1 вкладка працює"));
+        assert!(!decoded.contains("status-row"));
+        assert!(!decoded.contains("tagline"));
         assert!(decoded.contains("Збережених сторінок ще немає"));
         assert!(decoded.contains("Образи"));
         assert!(decoded.contains(r"C:\Users\Test\AppData\Roaming\Dockie"));
@@ -242,8 +225,6 @@ mod tests {
         assert!(!decoded.contains("radial-gradient"));
         assert!(!decoded.contains("linear-gradient"));
         assert!(decoded.contains("text-align:center"));
-        // Paused badge is hidden while nothing is paused.
-        assert!(decoded.contains("id=\"c-paused-wrap\" style=\"display:none\""));
 
         let bookmarks = vec![Bookmark {
             url: "https://example.com/?a=1&b=2".into(),
@@ -256,9 +237,8 @@ mod tests {
         );
         assert!(decoded.contains("href=\"https://example.com/?a=1&amp;b=2\" target=\"_blank\""));
         assert!(decoded.contains(">A &amp; B &lt;test&gt;</span>"));
-        assert!(decoded.contains("2 вкладки працюють"));
-        assert!(decoded.contains("id=\"c-paused-wrap\" style=\"display:inline-flex\""));
-        assert!(decoded.contains("1 на паузі"));
+        assert!(!decoded.contains("2 вкладки працюють"));
+        assert!(!decoded.contains("1 на паузі"));
     }
 
     #[test]
