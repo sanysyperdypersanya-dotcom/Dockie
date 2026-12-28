@@ -31,24 +31,24 @@ pub fn command_palette(
         return;
     }
     let screen = ctx.content_rect();
-    let width = (screen.width() - 40.0).clamp(300.0, 600.0);
+    let width = (screen.width() - 40.0).clamp(320.0, 600.0);
     let position = egui::pos2(
         screen.center().x - width / 2.0,
-        screen.top() + super::TOOLBAR_HEIGHT + 22.0,
+        screen.top() + super::TOOLBAR_HEIGHT + 16.0,
     );
     let mut close = false;
     let mut input_response: Option<egui::Response> = None;
 
     let frame = Frame::new()
-        .fill(theme::BG)
-        .stroke(Stroke::new(1.0_f32, theme::BLUE))
+        .fill(theme::SURFACE)
+        .stroke(Stroke::new(1.0_f32, theme::BORDER))
         .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::same(14))
+        .inner_margin(Margin::same(16))
         .shadow(egui::Shadow {
-            offset: [0, 10],
-            blur: 28,
+            offset: [0, 12],
+            blur: 32,
             spread: 0,
-            color: Color32::from_black_alpha(160),
+            color: Color32::from_black_alpha(120),
         });
 
     let area = Area::new(Id::new("dockie_palette"))
@@ -57,17 +57,16 @@ pub fn command_palette(
         .constrain(true)
         .show(ctx, |ui| {
             frame.show(ui, |ui| {
-                ui.set_width(width - 28.0);
-                ui.spacing_mut().item_spacing.y = 5.0;
+                ui.set_width(width - 32.0);
+                ui.spacing_mut().item_spacing.y = 6.0;
 
                 // Prompt line: `>` + monospace input.
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(
                         RichText::new(">")
-                            .font(FontId::monospace(17.0))
-                            .strong()
-                            .color(theme::CYAN),
+                            .font(FontId::monospace(15.0))
+                            .color(theme::ACCENT),
                     );
                     let edit = TextEdit::singleline(&mut palette.input)
                         .id(Id::new("dockie_palette_input"))
@@ -113,20 +112,18 @@ pub fn command_palette(
                     Vec2::new(ui.available_width(), 1.0),
                     egui::Sense::hover(),
                 );
-                ui.painter()
-                    .rect_filled(divider, 0.0, theme::BORDER.gamma_multiply(0.7));
-                ui.add_space(3.0);
+                ui.painter().rect_filled(divider, 0.0, theme::BORDER);
+                ui.add_space(4.0);
 
-                // Status line: an error (amber), a live preview (cyan), or the
-                // legend of all commands below.
+                // Status line: an error, a live preview, or the command legend.
                 let trimmed = palette.input.trim();
                 if let Some(error) = palette.error.clone() {
-                    ui.label(RichText::new(error).color(theme::AMBER).size(12.5));
+                    ui.label(RichText::new(error).color(theme::DANGER).size(12.5));
                 } else if !trimmed.is_empty() {
                     if let Ok(command) = command::parse(trimmed) {
                         ui.label(
                             RichText::new(format!("→ {}", describe(&command, search_url)))
-                                .color(theme::CYAN)
+                                .color(theme::ACCENT)
                                 .size(12.5),
                         );
                     }
@@ -134,9 +131,12 @@ pub fn command_palette(
 
                 for (usage, description) in command::usage() {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        let dim = palette.error.is_some();
-                        let color = if dim { theme::GRAY } else { theme::CYAN };
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        let color = if palette.error.is_some() {
+                            theme::MUTED
+                        } else {
+                            theme::TEXT
+                        };
                         ui.allocate_ui_with_layout(
                             Vec2::new(196.0, 16.0),
                             Layout::left_to_right(Align::Center),
@@ -151,10 +151,10 @@ pub fn command_palette(
                         ui.label(RichText::new(*description).color(theme::MUTED).size(12.0));
                     });
                 }
-                ui.add_space(2.0);
+                ui.add_space(4.0);
                 ui.label(
                     RichText::new("Enter — виконати · Esc — закрити")
-                        .color(theme::GRAY)
+                        .color(theme::MUTED)
                         .size(11.0),
                 );
             });
@@ -183,12 +183,12 @@ pub fn command_palette(
 fn describe(command: &Command, search_url: &str) -> String {
     match command {
         Command::Run(query) => format!(
-            "новий контейнер → {}",
+            "нова вкладка → {}",
             address_input::resolve(query, search_url)
         ),
-        Command::Restart => "перезапустити активний контейнер і скинути кеш".to_string(),
-        Command::Remove => "зупинити й видалити активний контейнер".to_string(),
-        Command::New => "новий порожній контейнер".to_string(),
+        Command::Restart => "перезапустити активну вкладку і скинути кеш".to_string(),
+        Command::Remove => "закрити активну вкладку".to_string(),
+        Command::New => "нова порожня вкладка".to_string(),
         Command::Volume => "відкрити теку локальних даних у провіднику".to_string(),
     }
 }

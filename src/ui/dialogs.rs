@@ -117,10 +117,9 @@ fn show_simple(
     let modal = Modal::new(Id::new("dockie_modal")).show(ctx, |ui| {
         ui.set_min_width(300.0);
         ui.set_max_width(420.0);
-        ui.add_space(2.0);
         ui.add(Label::new(RichText::new(&message).size(15.0)).wrap());
         if let Some(text) = input.as_mut() {
-            ui.add_space(8.0);
+            ui.add_space(12.0);
             let edit = ui.add(
                 TextEdit::singleline(text)
                     .id(Id::new("dockie_prompt_input"))
@@ -128,18 +127,18 @@ fn show_simple(
             );
             edit.request_focus();
         }
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         let (enter, escape) = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
-                .add(Button::new("Гаразд").min_size(Vec2::new(84.0, 26.0)))
+                .add(Button::new("Гаразд").min_size(Vec2::new(88.0, 32.0)))
                 .clicked()
             {
                 decision = Some(true);
             }
             if !is_alert
                 && ui
-                    .add(Button::new("Скасувати").min_size(Vec2::new(96.0, 26.0)))
+                    .add(Button::new("Скасувати").min_size(Vec2::new(96.0, 32.0)))
                     .clicked()
             {
                 decision = Some(false);

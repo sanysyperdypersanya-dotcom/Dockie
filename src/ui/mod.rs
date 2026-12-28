@@ -1,6 +1,6 @@
 //! egui views drawn around the page: the top toolbar (address bar with
-//! suggestions, command palette button), the bottom "dock" of container tabs
-//! (`dock.rs`), the command palette (`palette.rs`) and in-page dialogs.
+//! suggestions, command palette button), the left "Ship" sidebar of container
+//! folders (`dock.rs`), the command palette (`palette.rs`) and in-page dialogs.
 
 pub mod dialogs;
 pub mod dock;
@@ -10,8 +10,8 @@ pub mod theme;
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::text_edit::TextEditState;
 use egui::{
-    Align, Area, Button, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Order,
-    Panel, Rect, RichText, TextEdit, Ui, Vec2,
+    Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Order,
+    Panel, Rect, Response, Sense, Shape, Stroke, TextEdit, Ui, Vec2,
 };
 use dockie::address_input::{self, Suggestion};
 use dockie::bookmarks::Bookmarks;
@@ -21,7 +21,7 @@ use dockie::history::History;
 pub use dock::tab_strip;
 pub use palette::PaletteState;
 
-pub const TOOLBAR_HEIGHT: f32 = 44.0;
+pub const TOOLBAR_HEIGHT: f32 = 52.0;
 pub const ADDRESS_ID: &str = "dockie_address_bar";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,10 +127,105 @@ pub fn truncate_with_ellipsis(input: &str, max_chars: usize) -> String {
     }
 }
 
-fn toolbar_button(text: &str) -> Button<'_> {
-    Button::new(RichText::new(text).size(16.0))
-        .frame(false)
-        .min_size(Vec2::splat(30.0))
+#[derive(Clone, Copy)]
+enum ToolbarIcon {
+    Back,
+    Forward,
+    Reload,
+    Star(bool),
+    Terminal,
+}
+
+fn toolbar_icon_button(
+    ui: &mut Ui,
+    enabled: bool,
+    active: bool,
+    hint: &str,
+    icon: ToolbarIcon,
+) -> Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(32.0), sense);
+    let painter = ui.painter().clone();
+    let hovered = enabled && response.hovered();
+    if hovered {
+        painter.rect_filled(rect, CornerRadius::same(8), theme::SURFACE_HI);
+    }
+    if active {
+        painter.rect_filled(rect, CornerRadius::same(8), theme::SURFACE);
+    }
+    let color = if !enabled {
+        theme::MUTED.gamma_multiply(0.45)
+    } else if active || hovered {
+        theme::TEXT
+    } else {
+        theme::SECONDARY
+    };
+    let center = rect.center();
+    let stroke = Stroke::new(1.5_f32, color);
+    let point = |dx: f32, dy: f32| center + Vec2::new(dx, dy);
+    match icon {
+        ToolbarIcon::Back => {
+            painter.line_segment([point(6.0, 0.0), point(-6.0, 0.0)], stroke);
+            painter.line_segment([point(-2.0, -4.5), point(-6.0, 0.0)], stroke);
+            painter.line_segment([point(-2.0, 4.5), point(-6.0, 0.0)], stroke);
+        },
+        ToolbarIcon::Forward => {
+            painter.line_segment([point(-6.0, 0.0), point(6.0, 0.0)], stroke);
+            painter.line_segment([point(2.0, -4.5), point(6.0, 0.0)], stroke);
+            painter.line_segment([point(2.0, 4.5), point(6.0, 0.0)], stroke);
+        },
+        ToolbarIcon::Reload => {
+            let start_angle = -0.7_f32;
+            let sweep = 5.2_f32;
+            let radius = 5.5_f32;
+            let mut points = Vec::with_capacity(21);
+            for i in 0..=20 {
+                let angle = start_angle + sweep * i as f32 / 20.0;
+                points.push(center + Vec2::new(angle.cos() * radius, angle.sin() * radius));
+            }
+            painter.add(Shape::line(points, stroke));
+            let start = center + Vec2::new(start_angle.cos() * radius, start_angle.sin() * radius);
+            let tangent = Vec2::new(-start_angle.sin(), start_angle.cos());
+            let normal = Vec2::new(-tangent.y, tangent.x);
+            let wing = start - tangent * 4.0;
+            painter.line_segment([start, wing + normal * 2.4], stroke);
+            painter.line_segment([start, wing - normal * 2.4], stroke);
+        },
+        ToolbarIcon::Star(filled) => {
+            let mut points = Vec::with_capacity(10);
+            for i in 0..10 {
+                let angle = (-90.0 + i as f32 * 36.0).to_radians();
+                let radius = if i % 2 == 0 { 6.4 } else { 2.8 };
+                points.push(center + Vec2::new(angle.cos() * radius, angle.sin() * radius));
+            }
+            if filled {
+                for i in 0..10 {
+                    let next = (i + 1) % 10;
+                    painter.add(Shape::convex_polygon(
+                        vec![center, points[i], points[next]],
+                        color,
+                        Stroke::NONE,
+                    ));
+                }
+            } else {
+                painter.add(Shape::closed_line(points, Stroke::new(1.4_f32, color)));
+            }
+        },
+        ToolbarIcon::Terminal => {
+            painter.text(
+                center,
+                Align2::CENTER_CENTER,
+                ">_",
+                FontId::monospace(12.5),
+                color,
+            );
+        },
+    }
+    if enabled {
+        response.on_hover_text(hint)
+    } else {
+        response
+    }
 }
 
 /// Draws the top toolbar and the suggestions popup. Returns true when the
@@ -149,12 +244,12 @@ pub fn toolbar(
     actions: &mut Vec<UiAction>,
 ) -> bool {
     let frame = Frame::new()
-        .fill(theme::BG)
+        .fill(theme::BG_DEEP)
         .inner_margin(Margin {
-            left: 8,
-            right: 8,
-            top: 5,
-            bottom: 5,
+            left: 12,
+            right: 12,
+            top: 8,
+            bottom: 8,
         });
     let mut popup_open = false;
 
@@ -162,12 +257,12 @@ pub fn toolbar(
         .exact_size(TOOLBAR_HEIGHT)
         .frame(frame)
         .show_inside(ui, |ui| {
-            // Subtle divider under the toolbar.
+            // Hairline divider under the toolbar.
             let bar = ui.max_rect();
             ui.painter().hline(
                 bar.x_range(),
-                bar.bottom() + 4.5,
-                egui::Stroke::new(1.0_f32, theme::BORDER.gamma_multiply(0.8)),
+                bar.bottom() + 8.0,
+                Stroke::new(1.0_f32, theme::BORDER),
             );
 
             ui.allocate_ui_with_layout(
@@ -176,29 +271,31 @@ pub fn toolbar(
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
 
-                    let back = ui
-                        .add_enabled(can_go_back, toolbar_button("←"))
-                        .on_hover_text("Назад (Alt+←)");
+                    let back =
+                        toolbar_icon_button(ui, can_go_back, false, "Назад (Alt+←)", ToolbarIcon::Back);
                     if back.clicked() {
                         actions.push(UiAction::Back);
                     }
-                    let forward = ui
-                        .add_enabled(can_go_forward, toolbar_button("→"))
-                        .on_hover_text("Вперед (Alt+→)");
+                    let forward = toolbar_icon_button(
+                        ui,
+                        can_go_forward,
+                        false,
+                        "Вперед (Alt+→)",
+                        ToolbarIcon::Forward,
+                    );
                     if forward.clicked() {
                         actions.push(UiAction::Forward);
                     }
-                    let reload = ui
-                        .add(toolbar_button("↻"))
-                        .on_hover_text("Оновити (F5)");
+                    let reload =
+                        toolbar_icon_button(ui, true, false, "Оновити (F5)", ToolbarIcon::Reload);
                     if reload.clicked() {
                         actions.push(UiAction::Reload);
                     }
 
-                    let terminal_width = 34.0;
-                    let star_width = 34.0;
+                    let terminal_width = 32.0;
+                    let star_width = 32.0;
                     let edit_width =
-                        (ui.available_width() - star_width - terminal_width - 10.0).max(80.0);
+                        (ui.available_width() - star_width - terminal_width - 12.0).max(80.0);
                     let address_id = Id::new(ADDRESS_ID);
                     let edit = TextEdit::singleline(&mut state.address_text)
                         .id(address_id)
@@ -206,7 +303,7 @@ pub fn toolbar(
                         .desired_width(edit_width)
                         .font(FontId::proportional(14.5))
                         .text_color(theme::TEXT)
-                        .margin(Margin::symmetric(10, 6));
+                        .margin(Margin::symmetric(12, 8));
                     let response = ui.add(edit);
 
                     if state.focus_address {
@@ -246,37 +343,28 @@ pub fn toolbar(
                         state.suggestion_index = None;
                     }
 
-                    let star_text = if bookmarked { "★" } else { "☆" };
-                    let star = ui.add_enabled(
+                    let star = toolbar_icon_button(
+                        ui,
                         can_bookmark,
-                        Button::new(RichText::new(star_text).size(17.0).color(if bookmarked {
-                            theme::AMBER
+                        bookmarked,
+                        if bookmarked {
+                            "Прибрати образ (Ctrl+D)"
                         } else {
-                            theme::MUTED
-                        }))
-                        .frame(false)
-                        .min_size(Vec2::splat(28.0)),
+                            "Зберегти образ (Ctrl+D)"
+                        },
+                        ToolbarIcon::Star(bookmarked),
                     );
-                    let star = if bookmarked {
-                        star.on_hover_text("Прибрати образ (Ctrl+D)")
-                    } else {
-                        star.on_hover_text("Зберегти образ (Ctrl+D)")
-                    };
                     if star.clicked() {
                         actions.push(UiAction::ToggleBookmark);
                     }
 
-                    let terminal = ui
-                        .add(
-                            Button::new(
-                                RichText::new(">_")
-                                    .font(FontId::monospace(14.0))
-                                    .color(theme::CYAN),
-                            )
-                            .frame(false)
-                            .min_size(Vec2::splat(28.0)),
-                        )
-                        .on_hover_text("Командний рядок (Ctrl+K)");
+                    let terminal = toolbar_icon_button(
+                        ui,
+                        true,
+                        state.palette.open,
+                        "Командний рядок (Ctrl+K)",
+                        ToolbarIcon::Terminal,
+                    );
                     if terminal.clicked() {
                         actions.push(if state.palette.open {
                             UiAction::ClosePalette
@@ -364,14 +452,14 @@ pub fn toolbar(
                             .show(ui.ctx(), |ui| {
                                 let popup_frame = Frame::new()
                                     .fill(theme::SURFACE)
-                                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                                    .stroke(Stroke::new(1.0_f32, theme::BORDER))
                                     .corner_radius(CornerRadius::same(10))
-                                    .inner_margin(Margin::same(6))
+                                    .inner_margin(Margin::same(8))
                                     .shadow(egui::Shadow {
                                         offset: [0, 8],
-                                        blur: 22,
+                                        blur: 24,
                                         spread: 0,
-                                        color: Color32::from_black_alpha(140),
+                                        color: Color32::from_black_alpha(120),
                                     });
                                 popup_frame.show(ui, |ui| {
                                     ui.set_min_width(width);
@@ -387,11 +475,11 @@ pub fn toolbar(
                                         let mut job = LayoutJob::default();
                                         if suggestion.bookmarked {
                                             job.append(
-                                                "★ ",
+                                                "• ",
                                                 0.0,
                                                 TextFormat {
                                                     font_id: FontId::proportional(13.0),
-                                                    color: theme::AMBER,
+                                                    color: theme::ACCENT,
                                                     ..Default::default()
                                                 },
                                             );
