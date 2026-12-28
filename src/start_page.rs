@@ -1,7 +1,7 @@
-//! Built-in start page ("Нова вкладка"): a local `data:` URL with the search
-//! form, the saved images (bookmarks) and a note about local-only storage.
-//! Styled in the dark Docker-inspired palette with a quiet radial glow and a
-//! faint dot grid.
+//! Built-in start page ("Нова вкладка"): a local `data:` URL with a live clock
+//! and date in the top-left corner, the search form, the saved images
+//! (bookmarks) and a note about local-only storage. Styled in the dark
+//! Docker-inspired palette with a quiet radial glow and a faint dot grid.
 
 use dockie::bookmarks::Bookmark;
 
@@ -83,6 +83,20 @@ pub fn search_template_js(search_url: &str) -> String {
         .replace('<', "\\u003c")
 }
 
+fn clock_script() -> &'static str {
+    "<script>(function(){\
+var months=['січня','лютого','березня','квітня','травня','червня','липня','серпня',\
+'вересня','жовтня','листопада','грудня'];\
+var weekdays=['неділя','понеділок','вівторок','середа','четвер','п’ятниця','субота'];\
+function pad(value){return value<10?'0'+value:''+value;}\
+function tick(){var now=new Date();\
+var clock=document.getElementById('c-clock');\
+if(clock){clock.textContent=pad(now.getHours())+':'+pad(now.getMinutes());}\
+var date=document.getElementById('c-date');\
+if(date){date.textContent=now.getDate()+' '+months[now.getMonth()]+', '+weekdays[now.getDay()];}}\
+tick();setInterval(tick,1000);})();</script>"
+}
+
 /// The inline script that turns the start page search form into a redirect to
 /// `window.__dockieSearchTemplate` (updated live when the engine changes).
 fn search_script(search_url: &str) -> String {
@@ -109,7 +123,7 @@ pub fn start_url(
     search_url: &str,
 ) -> String {
     let images_section = images_section_html(bookmarks);
-    let script = search_script(search_url);
+    let script = format!("{}{}", clock_script(), search_script(search_url));
 
     let html = format!(
         "<!doctype html>\
@@ -127,6 +141,12 @@ font-size:14px;line-height:1.5;background-color:var(--bg-deep);\
 background-image:radial-gradient(rgba(159,179,200,.05) 1px,transparent 1px),\
 radial-gradient(1000px 620px at 50% 30%,#0e2237 0%,#0b1a2b 50%,#071220 100%);\
 background-size:22px 22px,100% 100%;background-position:center top,center top}}\
+.clock{{position:fixed;top:22px;left:28px;z-index:10;text-align:left;pointer-events:none}}\
+.clock-time{{display:block;font-size:38px;font-weight:300;line-height:1;letter-spacing:.02em;\
+color:var(--text);font-variant-numeric:tabular-nums}}\
+.clock-date{{margin-top:6px;font-size:12px;color:var(--secondary)}}\
+@media (max-width:760px){{.clock{{position:static;text-align:center;padding-top:22px;margin:0}}\
+.clock-time{{font-size:26px}}.clock-date{{margin-top:3px}}}}\
 .brand{{max-width:1040px;margin:0 auto;padding:32px 48px 0;display:flex;align-items:center;\
 justify-content:center;gap:10px}}\
 .logo{{display:grid;grid-template-columns:repeat(3,6px);grid-auto-rows:5px;gap:2px}}\
@@ -141,17 +161,23 @@ color:var(--secondary)}}\
 main{{max-width:1040px;margin:0 auto;padding:38px 48px 28px;min-height:calc(100vh - 62px);\
 display:flex;flex-direction:column}}\
 .launch{{width:100%;max-width:860px;margin:0 auto}}\
-form.search{{display:flex;gap:10px;width:100%;margin:0 auto}}\
-.search-field{{position:relative;flex:1;min-width:0;display:flex;align-items:center;height:50px;\
-border-radius:12px;border:1px solid var(--border);background:var(--surface)}}\
-.search-field:focus-within{{border-color:var(--accent);box-shadow:0 0 0 3px rgba(13,183,237,.14)}}\
-.search-icon{{position:absolute;left:16px;width:17px;height:17px;color:var(--muted);pointer-events:none}}\
-input[type=search]{{width:100%;height:100%;padding:0 16px 0 44px;border:0;border-radius:12px;\
-background:transparent;color:var(--text);font:inherit;font-size:15px;outline:none}}\
+form.search{{display:block;width:100%;margin:0 auto}}\
+.search-field{{position:relative;display:flex;align-items:center;gap:12px;width:100%;height:56px;\
+padding:0 10px 0 20px;border-radius:999px;background:var(--surface);\
+border:1px solid rgba(52,85,111,.38);box-shadow:0 12px 30px rgba(3,9,17,.28)}}\
+.search-field:focus-within{{border-color:rgba(13,183,237,.6);\
+box-shadow:0 0 0 4px rgba(13,183,237,.10),0 12px 30px rgba(3,9,17,.32)}}\
+.search-brand{{display:grid;grid-template-columns:repeat(3,6px);grid-auto-rows:5px;gap:2px;flex:none}}\
+.search-brand i{{display:block;border-radius:1px;background:var(--accent);opacity:.9}}\
+.search-brand b{{grid-column:1 / span 3;display:block;height:2px;border-radius:1px;\
+background:var(--accent);opacity:.75}}\
+input[type=search]{{flex:1;min-width:0;height:100%;padding:0;border:0;background:transparent;\
+color:var(--text);font:inherit;font-size:15.5px;outline:none}}\
 input[type=search]::placeholder{{color:var(--muted)}}\
-button{{font:inherit;font-size:15px;font-weight:500;height:50px;padding:0 26px;border:1px solid transparent;\
-border-radius:12px;cursor:pointer;color:#04121f;background:var(--accent)}}\
-button:hover{{background:#3cc6f2}}\
+.search-submit{{flex:none;display:flex;align-items:center;justify-content:center;width:38px;height:38px;\
+padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted);cursor:pointer}}\
+.search-submit:hover{{background:var(--surface2);color:var(--text)}}\
+.search-submit svg{{width:18px;height:18px}}\
 section.images{{margin:42px auto 0;width:100%;max-width:860px}}\
 .sec-head{{display:flex;align-items:baseline;gap:12px;margin:0 0 12px}}\
 h2{{font-size:14px;font-weight:500;margin:0;color:var(--text)}}\
@@ -185,6 +211,10 @@ code{{font-family:var(--mono);font-size:12px;color:var(--secondary)}}\
 .kbd{{font-family:var(--mono);font-size:11px;color:var(--secondary);background:var(--surface);\
 border:1px solid var(--border);border-radius:4px;padding:1px 6px}}\
 </style></head><body>\
+<div class=\"clock\" role=\"group\" aria-label=\"Поточний час і дата\">\
+<time id=\"c-clock\" class=\"clock-time\">--:--</time>\
+<div id=\"c-date\" class=\"clock-date\"></div>\
+</div>\
 <header class=\"brand\">\
 <span class=\"logo\" aria-hidden=\"true\"><i></i><i></i><i></i><i></i><i></i><b></b></span>\
 <span class=\"wordmark\">Dockie</span>\
@@ -194,12 +224,14 @@ border:1px solid var(--border);border-radius:4px;padding:1px 6px}}\
 <section class=\"launch\">\
 <form class=\"search\" id=\"c-search\" action=\"#\" method=\"get\">\
 <div class=\"search-field\">\
-<svg class=\"search-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" \
-stroke-linecap=\"round\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"7\"></circle>\
-<path d=\"M20 20l-4.2-4.2\"></path></svg>\
+<span class=\"search-brand\" aria-hidden=\"true\"><i></i><i></i><i></i><i></i><i></i><b></b></span>\
 <input type=\"search\" name=\"q\" placeholder=\"Пошук або адреса\" autocomplete=\"off\" autofocus>\
+<button class=\"search-submit\" type=\"submit\" aria-label=\"Знайти\" title=\"Знайти\">\
+<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" \
+stroke-linecap=\"round\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"7\"></circle>\
+<path d=\"M20 20l-4.2-4.2\"></path></svg></button>\
 </div>\
-<button type=\"submit\">Знайти</button></form>\
+</form>\
 </section>\
 <section class=\"images\" id=\"c-images\">{images_section}</section>\
 <footer class=\"local\">\
@@ -282,10 +314,17 @@ mod tests {
         assert!(is_start_url(&url));
         let html = url.split_once(',').unwrap().1;
         let decoded = percent_decode(html);
-        // Wide search field with a magnifier icon inside.
+        // Clean pill-shaped search: brand mark left, magnifier submit right,
+        // no separate "Знайти" button outside the field.
         assert!(decoded.contains("id=\"c-search\""));
         assert!(decoded.contains("class=\"search-field\""));
-        assert!(decoded.contains("class=\"search-icon\""));
+        assert!(decoded.contains("class=\"search-brand\""));
+        assert!(decoded.contains("class=\"search-submit\""));
+        assert!(decoded.contains("type=\"submit\""));
+        assert!(decoded.contains("aria-label=\"Знайти\""));
+        assert!(decoded.contains("border-radius:999px"));
+        assert!(decoded.contains("height:56px"));
+        assert!(!decoded.contains(">Знайти</button>"));
         assert!(decoded.contains("name=\"q\""));
         assert!(decoded.contains("max-width:860px"));
         assert!(decoded.contains("focus-within"));
@@ -336,6 +375,43 @@ mod tests {
         assert!(decoded.contains(">A &amp; B &lt;test&gt;</span>"));
         assert!(!decoded.contains("2 вкладки працюють"));
         assert!(!decoded.contains("1 на паузі"));
+    }
+
+    #[test]
+    fn start_url_has_live_clock_with_ukrainian_date_top_left() {
+        let status = StartStatus::default();
+        let decoded = percent_decode(
+            start_url(&[], &status, r"%APPDATA%\Dockie", "https://duckduckgo.com/?q={query}")
+                .split_once(',')
+                .unwrap()
+                .1,
+        );
+        let clock = decoded.find("class=\"clock\"").expect("clock widget");
+        let brand = decoded.find("class=\"brand\"").expect("brand header");
+        assert!(clock < brand, "clock should come before the centered brand");
+        assert!(decoded.contains("id=\"c-clock\""));
+        assert!(decoded.contains("id=\"c-date\""));
+        assert!(decoded.contains(".clock{position:fixed;top:"));
+        for month in [
+            "січня", "лютого", "березня", "квітня", "травня", "червня", "липня", "серпня",
+            "вересня", "жовтня", "листопада", "грудня",
+        ] {
+            assert!(decoded.contains(month), "missing Ukrainian month {month}");
+        }
+        for weekday in [
+            "неділя",
+            "понеділок",
+            "вівторок",
+            "середа",
+            "четвер",
+            "п’ятниця",
+            "субота",
+        ] {
+            assert!(decoded.contains(weekday), "missing Ukrainian weekday {weekday}");
+        }
+        assert!(decoded.contains("getHours()"));
+        assert!(decoded.contains("getMinutes()"));
+        assert!(decoded.contains("setInterval(tick,1000)"));
     }
 
     #[test]
