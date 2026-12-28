@@ -39,6 +39,17 @@ pub struct ContainerRename {
     pub focus: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DockDragItem {
+    Tab(u64),
+    Container(u64),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DockDrag {
+    pub item: Option<DockDragItem>,
+}
+
 pub struct UiState {
     pub address_text: String,
     /// The tab URL the address bar was last synchronised with. When the tab
@@ -64,12 +75,15 @@ pub struct UiState {
     pub page_rect: Rect,
     /// Folder being renamed inline in the sidebar.
     pub renaming_container: Option<ContainerRename>,
+    /// Tab or folder currently being dragged in the sidebar.
+    pub dock_drag: DockDrag,
 }
 
 impl Default for UiState {
     fn default() -> Self {
         Self {
             renaming_container: None,
+            dock_drag: DockDrag::default(),
             address_text: String::new(),
             synced_url: String::new(),
             address_dirty: false,
@@ -103,6 +117,10 @@ pub enum UiAction {
     DeleteContainer(u64),
     ToggleContainer(u64),
     MoveTab(u64, u64),
+    /// Drag-and-drop: insert a tab into a folder at a specific position.
+    MoveTabTo(u64, u64, usize),
+    /// Drag-and-drop: move a folder to a specific index under Ship.
+    MoveContainer(u64, usize),
     ToggleBookmark,
     /// Put keyboard focus back on the page (the address bar was left empty-handed).
     FocusPage,

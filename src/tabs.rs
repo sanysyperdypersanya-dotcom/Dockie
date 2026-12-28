@@ -214,22 +214,68 @@ impl TabList {
     }
 
     pub fn move_tab(&mut self, tab_id: u64, target_container_id: u64) -> bool {
+        self.move_tab_to(tab_id, target_container_id, usize::MAX)
+    }
+
+    /// Moves a tab to `target_container_id` at `index` (position among the
+    /// target folder's tabs after the tab has been removed; clamped).
+    pub fn move_tab_to(
+        &mut self,
+        tab_id: u64,
+        target_container_id: u64,
+        index: usize,
+    ) -> bool {
         if self.container_index(target_container_id).is_none() {
             return false;
         }
-        let Some(index) = self.index_of(tab_id) else {
+        let Some(index_in_tabs) = self.index_of(tab_id) else {
             return false;
         };
-        if self.tabs[index].container_id == target_container_id {
-            return false;
-        }
-        let mut tab = self.tabs.remove(index);
+        let mut tab = self.tabs.remove(index_in_tabs);
         tab.container_id = target_container_id;
-        let insert_at = self.container_end_index(target_container_id);
+        let target_tab_ids: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.container_id == target_container_id)
+            .map(|tab| tab.id)
+            .collect();
+        let index = index.min(target_tab_ids.len());
+        let insert_at = if target_tab_ids.is_empty() {
+            self.container_end_index(target_container_id)
+        } else if index >= target_tab_ids.len() {
+            self.index_of(target_tab_ids[target_tab_ids.len() - 1])
+                .expect("target tab exists")
+                + 1
+        } else {
+            self.index_of(target_tab_ids[index]).expect("target tab exists")
+        };
         self.tabs.insert(insert_at, tab);
         if let Some(container) = self.container_mut(target_container_id) {
             container.collapsed = false;
         }
+        true
+    }
+
+    /// Moves a folder to `target_index` among the folders under `Ship`
+    /// (clamped) and re-groups the flat tab list accordingly.
+    pub fn move_container(&mut self, container_id: u64, target_index: usize) -> bool {
+        let Some(from) = self.container_index(container_id) else {
+            return false;
+        };
+        let container = self.containers.remove(from);
+        let to = target_index.min(self.containers.len());
+        self.containers.insert(to, container);
+        let mut reordered = Vec::with_capacity(self.tabs.len());
+        for container in &self.containers {
+            for tab in self
+                .tabs
+                .iter()
+                .filter(|tab| tab.container_id == container.id)
+            {
+                reordered.push(tab.clone());
+            }
+        }
+        self.tabs = reordered;
         true
     }
 
@@ -640,5 +686,44 @@ mod tests {
         assert_eq!(tabs.container(id).unwrap().name, "Нова");
         assert_eq!(tabs.toggle_container(id), Some(true));
         assert_eq!(tabs.toggle_container(id), Some(false));
+    }
+
+    #[test]
+    fn move_tab_to_inserts_at_position_and_reorders() {
+        let mut tabs = TabList::new();
+        let a = tabs.open("A", "");
+        let b = tabs.open("B", "");
+        let c = tabs.open("C", "");
+        let default = tabs.container_of(a).unwrap();
+        assert!(tabs.move_tab_to(c, default, 1));
+        assert_eq!(ids(&tabs), vec![a, c, b]);
+        assert_eq!(tabs.active_id(), Some(c));
+        let other = tabs.create_container("Інша");
+        assert!(tabs.move_tab_to(a, other, 0));
+        assert_eq!(tabs.container_of(a), Some(other));
+        assert_eq!(ids(&tabs), vec![c, b, a]);
+        // Clamped append into an empty folder.
+        assert!(tabs.move_tab_to(b, other, 99));
+        assert_eq!(ids(&tabs), vec![c, a, b]);
+        assert!(!tabs.move_tab_to(999, other, 0));
+    }
+
+    #[test]
+    fn move_container_reorders_folders_and_flat_tabs() {
+        let mut tabs = TabList::new();
+        let first = tabs.create_container("Перша");
+        let second = tabs.create_container("Друга");
+        let a = tabs.open_in(first, "A", "").unwrap();
+        let b = tabs.open_in(second, "B", "").unwrap();
+        let c = tabs.open_in(second, "C", "").unwrap();
+        assert!(tabs.move_container(second, 0));
+        let names: Vec<&str> = tabs.containers().iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["Друга", "Перша"]);
+        assert_eq!(ids(&tabs), vec![b, c, a]);
+        assert_eq!(tabs.active_id(), Some(c));
+        assert!(tabs.move_container(first, 99));
+        let names: Vec<&str> = tabs.containers().iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["Друга", "Перша"]);
+        assert!(!tabs.move_container(999, 0));
     }
 }

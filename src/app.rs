@@ -921,6 +921,20 @@ impl Running {
         }
     }
 
+    fn move_tab_to_index(&mut self, tab_id: u64, container_id: u64, index: usize) {
+        if self.tabs.move_tab_to(tab_id, container_id, index) {
+            self.save_session();
+            self.window.request_redraw();
+        }
+    }
+
+    fn move_container(&mut self, container_id: u64, index: usize) {
+        if self.tabs.move_container(container_id, index) {
+            self.save_session();
+            self.window.request_redraw();
+        }
+    }
+
     fn delete_container(&mut self, container_id: u64) {
         let Some(removed) = self.tabs.remove_container(container_id) else {
             return;
@@ -1536,6 +1550,12 @@ impl Running {
             UiAction::MoveTab(tab_id, container_id) => {
                 self.move_tab_to_container(tab_id, container_id);
             },
+            UiAction::MoveTabTo(tab_id, container_id, index) => {
+                self.move_tab_to_index(tab_id, container_id, index);
+            },
+            UiAction::MoveContainer(container_id, index) => {
+                self.move_container(container_id, index);
+            },
             UiAction::ToggleBookmark => self.toggle_bookmark(),
             UiAction::FocusPage => self.enter_page_mode(),
             UiAction::PauseTab(tab_id) => self.pause_tab(tab_id),
@@ -1612,6 +1632,7 @@ impl Running {
                     Some(active_tab),
                     paused_tabs,
                     &mut ui.renaming_container,
+                    &mut ui.dock_drag,
                     &mut actions,
                 );
 
