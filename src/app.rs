@@ -174,6 +174,26 @@ fn page_physical_size(inner: PhysicalSize<u32>, pixels_per_point: f32) -> Physic
     )
 }
 
+fn reapply_collapsed_containers(tabs: &mut TabList, states: &[(u64, bool)]) {
+    for (container_id, collapsed) in states {
+        tabs.set_container_collapsed(*container_id, *collapsed);
+    }
+}
+
+fn page_keyboard_enabled(
+    input_mode: InputMode,
+    has_dialog: bool,
+    palette_open: bool,
+    paused: bool,
+    renaming_container: bool,
+) -> bool {
+    input_mode == InputMode::Page
+        && !has_dialog
+        && !palette_open
+        && !paused
+        && !renaming_container
+}
+
 /// Entry point for the `ApplicationHandler`: owns the browser once the event
 /// loop has started.
 pub struct App {
@@ -701,6 +721,7 @@ impl Running {
     fn page_input_blocked(&self) -> bool {
         self.ui.suggestions_open
             || self.ui.palette.open
+            || self.ui.renaming_container.is_some()
             || self.has_active_dialog()
             || self.active_is_paused()
             || egui::Popup::is_any_open(&self.gui.egui_ctx)
@@ -1101,11 +1122,10 @@ impl Running {
             return false;
         }
         let mut opened: Vec<(u64, bool)> = Vec::new();
+        let mut collapsed_states: Vec<(u64, bool)> = Vec::new();
         for saved_container in &session.containers {
             let container_id = self.tabs.create_container(&saved_container.name);
-            if saved_container.collapsed {
-                self.tabs.set_container_collapsed(container_id, true);
-            }
+            collapsed_states.push((container_id, saved_container.collapsed));
             for item in &saved_container.tabs {
                 let tab_id = if item.url.is_empty() {
                     self.open_new_tab_in(Some(container_id))
@@ -1135,6 +1155,9 @@ impl Running {
         let index = session.active.min(opened.len() - 1);
         let (active_id, was_paused) = opened[index];
         self.activate_tab(active_id);
+        // activate_tab expands the active tab's folder; restore the saved
+        // collapsed state afterwards.
+        reapply_collapsed_containers(&mut self.tabs, &collapsed_states);
         if was_paused {
             // The active container was paused when the session was saved.
             self.paused_tabs.insert(active_id);
@@ -1813,6 +1836,12 @@ impl Running {
             return false;
         }
 
+        // Inline folder rename owns the keyboard (Enter/Esc/typing go to the
+        // egui text field, not to shortcuts or the page).
+        if self.ui.renaming_container.is_some() {
+            return false;
+        }
+
         if !ctrl && !alt && matches!(&event.logical_key, WinitKey::Named(WinitNamedKey::F5)) {
             self.reload_active();
             return true;
@@ -2031,16 +2060,62 @@ impl Running {
     }
 
     fn on_keyboard_input(&mut self, event: &KeyEvent) {
-        if self.ui.input_mode != InputMode::Page
-            || self.has_active_dialog()
-            || self.ui.palette.open
-            || self.active_is_paused()
-        {
+        if !page_keyboard_enabled(
+            self.ui.input_mode,
+            self.has_active_dialog(),
+            self.ui.palette.open,
+            self.active_is_paused(),
+            self.ui.renaming_container.is_some(),
+        ) {
             return;
         }
         let input = keymap::keyboard_event_from_winit(event, self.modifiers);
         if let Some(webview) = self.active_webview() {
             webview.notify_input_event(input);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restored_collapsed_active_folder_stays_collapsed() {
+        let mut tabs = TabList::new();
+        let container = tabs.create_container("Згорнута");
+        let tab = tabs.open_in(container, "T", "").unwrap();
+        tabs.set_container_collapsed(container, true);
+        // Activation expands the folder; restoring must put the saved
+        // collapsed state back.
+        tabs.activate_id(tab);
+        assert!(!tabs.container(container).unwrap().collapsed);
+        reapply_collapsed_containers(&mut tabs, &[(container, true)]);
+        assert!(tabs.container(container).unwrap().collapsed);
+    }
+
+    #[test]
+    fn rename_blocks_page_keyboard_and_shortcuts() {
+        assert!(!page_keyboard_enabled(
+            InputMode::Page,
+            false,
+            false,
+            false,
+            true
+        ));
+        assert!(page_keyboard_enabled(
+            InputMode::Page,
+            false,
+            false,
+            false,
+            false
+        ));
+        assert!(!page_keyboard_enabled(
+            InputMode::Address,
+            false,
+            false,
+            false,
+            false
+        ));
     }
 }

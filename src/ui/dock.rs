@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use egui::scroll_area::ScrollBarVisibility;
 use egui::{
     Align, Button, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Panel, Rect,
-    RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
+    RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
 };
 use dockie::tabs::{Container, TabEntry, TabList};
 
@@ -118,10 +118,15 @@ fn folder_row(
     actions: &mut Vec<UiAction>,
 ) {
     let tab_count = tabs.tabs_in(container.id).count();
-    let row = ui.allocate_ui_with_layout(
-        Vec2::new(ui.available_width(), FOLDER_HEIGHT),
-        Layout::left_to_right(Align::Center),
+    let width = ui.available_width();
+    let max_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(width, FOLDER_HEIGHT));
+    let row = ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(max_rect)
+            .layout(Layout::left_to_right(Align::Center))
+            .sense(Sense::click()),
         |ui| {
+            ui.set_min_size(Vec2::new(width, FOLDER_HEIGHT));
             ui.spacing_mut().item_spacing.x = 4.0;
             let chevron = ui
                 .add(
@@ -170,6 +175,7 @@ fn folder_row(
                 if name.clicked() {
                     actions.push(UiAction::ToggleContainer(container.id));
                 }
+                name.context_menu(|ui| folder_menu(ui, container, tabs, renaming, actions));
                 ui.label(
                     RichText::new(format!("({tab_count})"))
                         .size(11.0)
@@ -202,31 +208,40 @@ fn folder_row(
         },
     );
 
-    row.response.context_menu(|ui| {
-        ui.set_min_width(190.0);
-        if ui.button("Нова вкладка").clicked() {
-            actions.push(UiAction::NewTabIn(container.id));
+    row.response
+        .context_menu(|ui| folder_menu(ui, container, tabs, renaming, actions));
+}
+
+fn folder_menu(
+    ui: &mut Ui,
+    container: &Container,
+    tabs: &TabList,
+    renaming: &mut Option<ContainerRename>,
+    actions: &mut Vec<UiAction>,
+) {
+    ui.set_min_width(190.0);
+    if ui.button("Нова вкладка").clicked() {
+        actions.push(UiAction::NewTabIn(container.id));
+        ui.close();
+    }
+    if ui.button("Перейменувати…").clicked() {
+        *renaming = Some(ContainerRename {
+            container_id: container.id,
+            text: container.name.clone(),
+            focus: false,
+        });
+        ui.close();
+    }
+    if tabs.containers().len() > 1 {
+        ui.separator();
+        if ui
+            .button(RichText::new("Видалити папку").color(theme::DANGER))
+            .clicked()
+        {
+            actions.push(UiAction::DeleteContainer(container.id));
             ui.close();
         }
-        if ui.button("Перейменувати…").clicked() {
-            *renaming = Some(ContainerRename {
-                container_id: container.id,
-                text: container.name.clone(),
-                focus: false,
-            });
-            ui.close();
-        }
-        if tabs.containers().len() > 1 {
-            ui.separator();
-            if ui
-                .button(RichText::new("Видалити папку").color(theme::DANGER))
-                .clicked()
-            {
-                actions.push(UiAction::DeleteContainer(container.id));
-                ui.close();
-            }
-        }
-    });
+    }
 }
 
 fn tab_title(tab: &TabEntry) -> String {
