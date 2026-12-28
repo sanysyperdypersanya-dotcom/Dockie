@@ -1,22 +1,28 @@
 //! egui views drawn around the page: the top toolbar (address bar with
-//! suggestions) and the bottom tab strip.
+//! suggestions, command palette button), the bottom "dock" of container tabs
+//! (`dock.rs`), the command palette (`palette.rs`) and in-page dialogs.
 
 pub mod dialogs;
+pub mod dock;
+pub mod palette;
+pub mod theme;
 
-use egui::scroll_area::ScrollBarVisibility;
-use egui::text::{CCursor, CCursorRange};
+use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::text_edit::TextEditState;
 use egui::{
-    Align, Area, Button, Color32, Frame, Id, Key, Layout, Margin, Order, Panel, Rect, RichText,
-    ScrollArea, TextEdit, Ui, Vec2,
+    Align, Area, Button, Color32, CornerRadius, FontId, Frame, Id, Key, Layout, Margin, Order,
+    Panel, Rect, RichText, TextEdit, Ui, Vec2,
 };
 use dockie::address_input::{self, Suggestion};
 use dockie::bookmarks::Bookmarks;
+use dockie::command::Command;
 use dockie::history::History;
-use dockie::tabs::TabList;
+
+pub use dock::tab_strip;
+pub use palette::PaletteState;
 
 pub const TOOLBAR_HEIGHT: f32 = 44.0;
-pub const TABS_HEIGHT: f32 = 36.0;
+pub const TABS_HEIGHT: f32 = 42.0;
 pub const ADDRESS_ID: &str = "dockie_address_bar";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +52,10 @@ pub struct UiState {
     pub focus_address: bool,
     /// Whether the suggestions popup was visible in the last drawn frame.
     pub suggestions_open: bool,
+    /// The command palette (Ctrl+K).
+    pub palette: PaletteState,
+    /// Active container the dock has already scrolled into view.
+    pub dock_active: Option<u64>,
     /// Page area in egui points, as laid out in the last drawn frame.
     pub page_rect: Rect,
 }
@@ -62,6 +72,8 @@ impl Default for UiState {
             input_mode: InputMode::Page,
             focus_address: false,
             suggestions_open: false,
+            palette: PaletteState::default(),
+            dock_active: None,
             page_rect: Rect::NOTHING,
         }
     }
@@ -81,6 +93,16 @@ pub enum UiAction {
     ToggleBookmark,
     /// Put keyboard focus back on the page (the address bar was left empty-handed).
     FocusPage,
+    /// Container lifecycle actions from the dock context menu.
+    PauseTab(u64),
+    ResumeTab(u64),
+    RestartTab(u64),
+    DuplicateTab(u64),
+    /// Open/close the terminal-style command palette.
+    OpenPalette,
+    ClosePalette,
+    /// A command confirmed in the palette.
+    PaletteCommand(Command),
 }
 
 pub fn truncate_with_ellipsis(input: &str, max_chars: usize) -> String {
@@ -93,7 +115,7 @@ pub fn truncate_with_ellipsis(input: &str, max_chars: usize) -> String {
 }
 
 fn toolbar_button(text: &str) -> Button<'_> {
-    Button::new(text)
+    Button::new(RichText::new(text).size(16.0))
         .frame(false)
         .min_size(Vec2::splat(30.0))
 }
@@ -113,16 +135,28 @@ pub fn toolbar(
     search_url: &str,
     actions: &mut Vec<UiAction>,
 ) -> bool {
-    let fill = ui.visuals().panel_fill;
     let frame = Frame::new()
-        .fill(fill)
-        .inner_margin(Margin::symmetric(8, 6));
+        .fill(theme::BG)
+        .inner_margin(Margin {
+            left: 8,
+            right: 8,
+            top: 5,
+            bottom: 5,
+        });
     let mut popup_open = false;
 
     Panel::top("dockie_toolbar")
         .exact_size(TOOLBAR_HEIGHT)
         .frame(frame)
         .show_inside(ui, |ui| {
+            // Subtle divider under the toolbar.
+            let bar = ui.max_rect();
+            ui.painter().hline(
+                bar.x_range(),
+                bar.bottom() + 4.5,
+                egui::Stroke::new(1.0_f32, theme::BORDER.gamma_multiply(0.8)),
+            );
+
             ui.allocate_ui_with_layout(
                 ui.available_size(),
                 Layout::left_to_right(Align::Center),
@@ -148,14 +182,18 @@ pub fn toolbar(
                         actions.push(UiAction::Reload);
                     }
 
+                    let terminal_width = 34.0;
                     let star_width = 34.0;
-                    let edit_width = (ui.available_width() - star_width - 6.0).max(80.0);
+                    let edit_width =
+                        (ui.available_width() - star_width - terminal_width - 10.0).max(80.0);
                     let address_id = Id::new(ADDRESS_ID);
                     let edit = TextEdit::singleline(&mut state.address_text)
                         .id(address_id)
                         .hint_text("Пошук або адреса")
                         .desired_width(edit_width)
-                        .margin(Margin::symmetric(8, 6));
+                        .font(FontId::proportional(14.5))
+                        .text_color(theme::TEXT)
+                        .margin(Margin::symmetric(10, 6));
                     let response = ui.add(edit);
 
                     if state.focus_address {
@@ -163,6 +201,9 @@ pub fn toolbar(
                         response.request_focus();
                     }
                     if response.gained_focus() {
+                        // Clicking the address bar leaves the command palette.
+                        state.palette.open = false;
+                        state.palette.error = None;
                         if let Some(mut text_state) = TextEditState::load(ui.ctx(), address_id) {
                             let chars = state.address_text.chars().count();
                             text_state.cursor.set_char_range(Some(CCursorRange::two(
@@ -195,17 +236,40 @@ pub fn toolbar(
                     let star_text = if bookmarked { "★" } else { "☆" };
                     let star = ui.add_enabled(
                         can_bookmark,
-                        Button::new(star_text)
-                            .frame(false)
-                            .min_size(Vec2::splat(28.0)),
+                        Button::new(RichText::new(star_text).size(17.0).color(if bookmarked {
+                            theme::AMBER
+                        } else {
+                            theme::MUTED
+                        }))
+                        .frame(false)
+                        .min_size(Vec2::splat(28.0)),
                     );
                     let star = if bookmarked {
-                        star.on_hover_text("Прибрати із закладок (Ctrl+D)")
+                        star.on_hover_text("Прибрати образ (Ctrl+D)")
                     } else {
-                        star.on_hover_text("Додати до закладок (Ctrl+D)")
+                        star.on_hover_text("Зберегти образ (Ctrl+D)")
                     };
                     if star.clicked() {
                         actions.push(UiAction::ToggleBookmark);
+                    }
+
+                    let terminal = ui
+                        .add(
+                            Button::new(
+                                RichText::new(">_")
+                                    .font(FontId::monospace(14.0))
+                                    .color(theme::CYAN),
+                            )
+                            .frame(false)
+                            .min_size(Vec2::splat(28.0)),
+                        )
+                        .on_hover_text("Командний рядок (Ctrl+K)");
+                    if terminal.clicked() {
+                        actions.push(if state.palette.open {
+                            UiAction::ClosePalette
+                        } else {
+                            UiAction::OpenPalette
+                        });
                     }
 
                     // Keys while the address bar is being edited.
@@ -246,8 +310,9 @@ pub fn toolbar(
                                 .suggestion_index
                                 .and_then(|i| state.suggestions.get(i))
                                 .map(|suggestion| suggestion.url.clone());
-                            let url = chosen
-                                .unwrap_or_else(|| address_input::resolve(&state.address_text, search_url));
+                            let url = chosen.unwrap_or_else(|| {
+                                address_input::resolve(&state.address_text, search_url)
+                            });
                             if !url.is_empty() {
                                 state.input_mode = InputMode::Page;
                                 state.address_dirty = false;
@@ -274,17 +339,28 @@ pub fn toolbar(
                         && !state.suggestions.is_empty()
                     {
                         popup_open = true;
-                        let width = response.rect.width().max(360.0);
+                        let width = response.rect.width().max(380.0);
                         let mut clicked: Option<String> = None;
                         Area::new(Id::new("dockie_suggestions"))
                             .order(Order::Foreground)
                             .fixed_pos(egui::pos2(
                                 response.rect.left(),
-                                response.rect.bottom() + 3.0,
+                                response.rect.bottom() + 5.0,
                             ))
                             .constrain(true)
                             .show(ui.ctx(), |ui| {
-                                Frame::popup(ui.style()).show(ui, |ui| {
+                                let popup_frame = Frame::new()
+                                    .fill(theme::SURFACE)
+                                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::same(6))
+                                    .shadow(egui::Shadow {
+                                        offset: [0, 8],
+                                        blur: 22,
+                                        spread: 0,
+                                        color: Color32::from_black_alpha(140),
+                                    });
+                                popup_frame.show(ui, |ui| {
                                     ui.set_min_width(width);
                                     ui.set_max_width(width);
                                     ui.spacing_mut().item_spacing.y = 2.0;
@@ -295,13 +371,42 @@ pub fn toolbar(
                                         } else {
                                             suggestion.title.as_str()
                                         };
-                                        let text = format!(
-                                            "{}  —  {}",
-                                            truncate_with_ellipsis(title, 46),
-                                            truncate_with_ellipsis(&suggestion.url, 56)
+                                        let mut job = LayoutJob::default();
+                                        if suggestion.bookmarked {
+                                            job.append(
+                                                "★ ",
+                                                0.0,
+                                                TextFormat {
+                                                    font_id: FontId::proportional(13.0),
+                                                    color: theme::AMBER,
+                                                    ..Default::default()
+                                                },
+                                            );
+                                        }
+                                        job.append(
+                                            &truncate_with_ellipsis(title, 46),
+                                            0.0,
+                                            TextFormat {
+                                                font_id: FontId::proportional(14.0),
+                                                color: theme::TEXT,
+                                                ..Default::default()
+                                            },
                                         );
-                                        let row =
-                                            ui.selectable_label(selected, RichText::new(text));
+                                        job.append(
+                                            "   ",
+                                            0.0,
+                                            TextFormat::default(),
+                                        );
+                                        job.append(
+                                            &truncate_with_ellipsis(&suggestion.url, 56),
+                                            0.0,
+                                            TextFormat {
+                                                font_id: FontId::proportional(12.5),
+                                                color: theme::MUTED,
+                                                ..Default::default()
+                                            },
+                                        );
+                                        let row = ui.selectable_label(selected, job);
                                         if row.clicked() {
                                             clicked = Some(suggestion.url.clone());
                                         }
@@ -323,79 +428,4 @@ pub fn toolbar(
         });
 
     popup_open
-}
-
-/// Draws the bottom tab strip: one button per tab, a close cross and "+".
-pub fn tab_strip(ui: &mut Ui, tabs: &TabList, active: Option<u64>, actions: &mut Vec<UiAction>) {
-    let fill = if ui.visuals().dark_mode {
-        Color32::from_gray(34)
-    } else {
-        Color32::from_gray(226)
-    };
-    let frame = Frame::new()
-        .fill(fill)
-        .inner_margin(Margin::symmetric(6, 4));
-
-    Panel::bottom("dockie_tabs")
-        .exact_size(TABS_HEIGHT)
-        .frame(frame)
-        .show_inside(ui, |ui| {
-            ui.allocate_ui_with_layout(
-                ui.available_size(),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let plus_width = 34.0;
-                    let scroll_width = (ui.available_width() - plus_width).max(40.0);
-                    ScrollArea::horizontal()
-                        .id_salt("dockie_tab_scroll")
-                        .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
-                        .max_width(scroll_width)
-                        .max_height(TABS_HEIGHT - 6.0)
-                        .auto_shrink([true, true])
-                        .show(ui, |ui| {
-                            ui.horizontal_centered(|ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                for tab in tabs.tabs() {
-                                    let is_active = Some(tab.id) == active;
-                                    let title = if !tab.title.is_empty() {
-                                        tab.title.clone()
-                                    } else if !tab.url.is_empty() {
-                                        tab.url.clone()
-                                    } else {
-                                        "Нова вкладка".to_string()
-                                    };
-                                    let label = truncate_with_ellipsis(&title, 26);
-                                    let tab_button = ui
-                                        .add(Button::selectable(is_active, label))
-                                        .on_hover_text(&title);
-                                    if tab_button.clicked() {
-                                        actions.push(UiAction::ActivateTab(tab.id));
-                                    }
-                                    if tab_button.middle_clicked() {
-                                        actions.push(UiAction::CloseTab(tab.id));
-                                    }
-                                    let close = ui
-                                        .add(Button::new("×").frame(false).small())
-                                        .on_hover_text("Закрити вкладку (Ctrl+W)");
-                                    if close.clicked() || close.middle_clicked() {
-                                        actions.push(UiAction::CloseTab(tab.id));
-                                    }
-                                    ui.add_space(4.0);
-                                }
-                            });
-                        });
-                    let plus = ui
-                        .add(
-                            Button::new("+")
-                                .frame(false)
-                                .min_size(Vec2::splat(28.0)),
-                        )
-                        .on_hover_text("Нова вкладка (Ctrl+T)");
-                    if plus.clicked() {
-                        actions.push(UiAction::NewTab);
-                    }
-                },
-            );
-        });
 }

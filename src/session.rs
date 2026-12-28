@@ -1,0 +1,114 @@
+//! Persisted session state (`session.json`): the open containers and which of
+//! them are paused. Restored on the next start, like a local volume.
+
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::path::Path;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionTab {
+    /// Page URL; empty for the built-in start page ("Нова вкладка").
+    #[serde(default)]
+    pub url: String,
+    /// True when the container was paused.
+    #[serde(default)]
+    pub paused: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SessionState {
+    pub tabs: Vec<SessionTab>,
+    /// Index of the active tab.
+    pub active: usize,
+}
+
+impl SessionState {
+    /// Missing or corrupted file gives an empty session; an out-of-range
+    /// active index is clamped to the last tab.
+    pub fn load_from(path: &Path) -> Self {
+        let mut session: SessionState = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        if session.tabs.is_empty() {
+            session.active = 0;
+        } else if session.active >= session.tabs.len() {
+            session.active = session.tabs.len() - 1;
+        }
+        session
+    }
+
+    pub fn save_to(&self, path: &Path) -> io::Result<()> {
+        crate::write_json_atomic(path, self)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
+    /// Number of containers that are not paused.
+    pub fn running(&self) -> usize {
+        self.tabs.iter().filter(|tab| !tab.paused).count()
+    }
+
+    /// Number of paused containers.
+    pub fn paused(&self) -> usize {
+        self.tabs.iter().filter(|tab| tab.paused).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_and_corrupt_files_give_empty_session() {
+        let dir = crate::test_dir("session");
+        let path = dir.join("session.json");
+        assert!(SessionState::load_from(&path).is_empty());
+        std::fs::write(&path, "not json at all").unwrap();
+        assert!(SessionState::load_from(&path).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_load_roundtrip() {
+        let dir = crate::test_dir("session-save");
+        let path = dir.join("nested").join("session.json");
+        let session = SessionState {
+            tabs: vec![
+                SessionTab { url: String::new(), paused: false },
+                SessionTab { url: "https://example.com/".into(), paused: true },
+                SessionTab { url: "https://docs.rs/".into(), paused: false },
+            ],
+            active: 2,
+        };
+        session.save_to(&path).unwrap();
+        assert_eq!(SessionState::load_from(&path), session);
+        assert_eq!(session.running(), 2);
+        assert_eq!(session.paused(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn active_index_is_clamped_and_missing_fields_default() {
+        let dir = crate::test_dir("session-clamp");
+        let path = dir.join("session.json");
+        std::fs::write(
+            &path,
+            r#"{"tabs":[{"url":"https://a.example/"},{"url":"https://b.example/"}],"active":7}"#,
+        )
+        .unwrap();
+        let session = SessionState::load_from(&path);
+        assert_eq!(session.tabs.len(), 2);
+        assert_eq!(session.active, 1);
+        assert!(!session.tabs[0].paused);
+        assert_eq!(session.tabs[0].url, "https://a.example/");
+
+        // Empty tab list keeps active at zero.
+        std::fs::write(&path, r#"{"tabs":[],"active":5}"#).unwrap();
+        assert_eq!(SessionState::load_from(&path).active, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -3,9 +3,11 @@
 
 pub mod address_input;
 pub mod bookmarks;
+pub mod command;
 pub mod cookies;
 pub mod history;
 pub mod prefs;
+pub mod session;
 pub mod tabs;
 
 use std::fs;

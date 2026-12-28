@@ -18,8 +18,10 @@ use servo::{
 };
 use dockie::address_input;
 use dockie::bookmarks::Bookmarks;
+use dockie::command::Command as PaletteCommand;
 use dockie::history::{self, History};
 use dockie::prefs::Prefs;
+use dockie::session::{SessionState, SessionTab};
 use dockie::tabs::TabList;
 use url::Url;
 use winit::application::ApplicationHandler;
@@ -86,17 +88,43 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
-/// Where `prefs.json`, `history.json`, `bookmarks.json` and `cookies.json`
-/// live. `DOCKIE_DATA_DIR` overrides `%APPDATA%\Dockie` (handy for tests).
+/// Where all local "volumes" live: `prefs.json`, `history.json`,
+/// `bookmarks.json`, `cookies.json` and `session.json`. Every OS gets its
+/// standard per-user data directory; `DOCKIE_DATA_DIR` overrides it (handy
+/// for tests and portable setups). Nothing here is ever sent anywhere.
 pub fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("DOCKIE_DATA_DIR") {
         if !dir.is_empty() {
             return PathBuf::from(dir);
         }
     }
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        if !appdata.is_empty() {
-            return PathBuf::from(appdata).join("Dockie");
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    if cfg!(target_os = "windows") {
+        // %APPDATA%\Dockie
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            if !appdata.is_empty() {
+                return PathBuf::from(appdata).join("Dockie");
+            }
+        }
+    } else if cfg!(target_os = "macos") {
+        // ~/Library/Application Support/Dockie
+        if let Some(home) = &home {
+            return home
+                .join("Library")
+                .join("Application Support")
+                .join("Dockie");
+        }
+    } else {
+        // $XDG_DATA_HOME/dockie or ~/.local/share/dockie
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+            if !xdg.is_empty() {
+                return PathBuf::from(xdg).join("dockie");
+            }
+        }
+        if let Some(home) = &home {
+            return home.join(".local").join("share").join("dockie");
         }
     }
     std::env::current_dir()
@@ -105,7 +133,8 @@ pub fn data_dir() -> PathBuf {
 }
 
 /// UI font: egui's defaults plus Segoe UI (and Segoe UI Symbol for ★ ☆ ↻ ← →)
-/// when they exist on this Windows installation.
+/// and Consolas for the monospace terminal UI, when they exist on this
+/// Windows installation. Everything is loaded from local disk.
 fn configure_fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     for (path, name) in [
@@ -122,6 +151,15 @@ fn configure_fonts() -> egui::FontDefinitions {
             if let Some(list) = fonts.families.get_mut(&family) {
                 list.push(name.to_string());
             }
+        }
+    }
+    // Consolas has Cyrillic and gives the command palette its terminal look.
+    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\consola.ttf") {
+        fonts
+            .font_data
+            .insert("Consolas".to_string(), Arc::new(egui::FontData::from_owned(bytes)));
+        if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+            list.insert(list.len().min(1), "Consolas".to_string());
         }
     }
     fonts
@@ -262,6 +300,9 @@ struct Running {
     tabs: TabList,
     /// Web views keyed by the id of their tab in `tabs`.
     webviews: HashMap<u64, WebView>,
+    /// Containers put on pause (like `docker pause`): they stay visible in the
+    /// dock with an amber dot, ignore input and are never focused until resumed.
+    paused_tabs: HashSet<u64>,
     /// Tabs whose page must be painted again before the next blit.
     dirty_pages: HashSet<u64>,
     dialogs: Vec<DialogEntry>,
@@ -326,8 +367,9 @@ impl Running {
         gui.egui_ctx.set_fonts(configure_fonts());
         gui.egui_ctx.options_mut(|options| {
             options.zoom_with_keyboard = false;
-            options.fallback_theme = egui::Theme::Light;
         });
+        // Dark Docker-inspired palette for all browser chrome.
+        ui::theme::apply(&gui.egui_ctx);
 
         // egui tells us when it wants to be drawn again (next frame for an
         // animation, or a later moment for a blinking text cursor). Only the
@@ -384,6 +426,7 @@ impl Running {
             bookmarks,
             tabs: TabList::new(),
             webviews: HashMap::new(),
+            paused_tabs: HashSet::new(),
             dirty_pages: HashSet::new(),
             dialogs: Vec::new(),
             ui: UiState::default(),
@@ -398,21 +441,28 @@ impl Running {
             window,
         };
 
-        // Each address given on the command line opens in its own tab; with
-        // no addresses the browser starts with one tab showing the start page.
-        let mut opened_any = false;
-        for input in initial_urls {
-            let resolved = address_input::resolve(&input, &running.prefs.search_url);
-            match Url::parse(&resolved) {
-                Ok(url) => {
-                    running.open_tab(url, "Завантаження…");
-                    opened_any = true;
-                },
-                Err(error) => log::warn!("cannot open {input:?}: {error}"),
+        // Each address given on the command line opens in its own tab. With
+        // no addresses the previous session (session.json) is restored, and
+        // when there is none the browser starts with the start page.
+        if initial_urls.is_empty() {
+            if !running.restore_session() {
+                running.open_new_tab();
             }
-        }
-        if !opened_any {
-            running.open_new_tab();
+        } else {
+            let mut opened_any = false;
+            for input in initial_urls {
+                let resolved = address_input::resolve(&input, &running.prefs.search_url);
+                match Url::parse(&resolved) {
+                    Ok(url) => {
+                        running.open_tab(url, "Завантаження…");
+                        opened_any = true;
+                    },
+                    Err(error) => log::warn!("cannot open {input:?}: {error}"),
+                }
+            }
+            if !opened_any {
+                running.open_new_tab();
+            }
         }
 
         running.window.request_redraw();
@@ -493,7 +543,11 @@ impl Running {
         match event {
             EngineEvent::NewFrame(id) => {
                 if let Some(tab_id) = self.tab_for_webview(id) {
-                    if self.tabs.active_id() == Some(tab_id) {
+                    // A paused container is frozen: new frames are not painted
+                    // until it is resumed or activated again.
+                    if self.tabs.active_id() == Some(tab_id)
+                        && !self.paused_tabs.contains(&tab_id)
+                    {
                         self.dirty_pages.insert(tab_id);
                         self.needs_redraw = true;
                     }
@@ -514,6 +568,7 @@ impl Running {
                     self.update_window_title();
                     self.needs_redraw = true;
                 }
+                self.save_session();
             },
             EngineEvent::TitleChanged(id, title) => {
                 let Some(tab_id) = self.tab_for_webview(id) else {
@@ -640,16 +695,44 @@ impl Running {
             .any(|dialog| Some(dialog.tab_id) == active)
     }
 
-    /// True when the page under the pointer must ignore mouse input: the
-    /// address suggestions popup or a dialog is in the way.
+    /// True when the page under the pointer must ignore mouse and keyboard
+    /// input: the address suggestions popup, the command palette, a dialog, a
+    /// paused container or an open egui menu (the dock's context menu).
     fn page_input_blocked(&self) -> bool {
-        self.ui.suggestions_open || self.has_active_dialog()
+        self.ui.suggestions_open
+            || self.ui.palette.open
+            || self.has_active_dialog()
+            || self.active_is_paused()
+            || egui::Popup::is_any_open(&self.gui.egui_ctx)
     }
 
-    /// Shows the webview of the active tab and hides all others.
+    /// True when the active container is on pause (`docker pause`).
+    fn active_is_paused(&self) -> bool {
+        self.tabs
+            .active_id()
+            .is_some_and(|id| self.paused_tabs.contains(&id))
+    }
+
+    /// Dashboard counters for the start page. `extra` is the number of
+    /// containers about to be added (one when a new start-page tab is created).
+    fn start_status(&self, extra: usize) -> start_page::StartStatus {
+        let paused = self.paused_tabs.len();
+        let total = self.tabs.len() + extra;
+        start_page::StartStatus {
+            running: total.saturating_sub(paused),
+            paused,
+        }
+    }
+
+    fn data_dir_display(&self) -> String {
+        self.data_dir.display().to_string()
+    }
+
+    /// Shows the webview of the active tab and hides all others. A paused
+    /// active container stays on screen (frozen) but is never focused.
     fn sync_visibility(&mut self) {
         let active = self.tabs.active_id();
-        let page_has_focus = self.ui.input_mode == InputMode::Page;
+        let page_has_focus = self.ui.input_mode == InputMode::Page && !self.active_is_paused();
         for (tab_id, webview) in &self.webviews {
             if Some(*tab_id) == active {
                 webview.show();
@@ -661,39 +744,57 @@ impl Running {
         }
     }
 
-    fn open_new_tab(&mut self) {
-        log::debug!("opening a new tab with the start page");
-        let start = start_page::start_url(self.bookmarks.items());
+    /// Spawns a new container tab with the local start page (the dashboard).
+    fn open_new_tab(&mut self) -> Option<u64> {
+        let status = self.start_status(1);
+        let start = start_page::start_url(self.bookmarks.items(), &status, &self.data_dir_display());
         match Url::parse(&start) {
             Ok(url) => self.open_tab(url, "Нова вкладка"),
-            Err(error) => log::error!("start page URL is invalid: {error}"),
+            Err(error) => {
+                log::error!("start page URL is invalid: {error}");
+                None
+            },
         }
     }
 
-    fn open_tab(&mut self, url: Url, title: &str) {
+    fn open_tab(&mut self, url: Url, title: &str) -> Option<u64> {
         let pixels_per_point = self.window.scale_factor() as f32;
+        // The internal start page has no address of its own; ordinary URLs are
+        // known right away (so the address bar, session and duplicate work
+        // even before the engine reports UrlChanged).
+        let shown = if start_page::is_start_url(url.as_str()) || url.as_str() == "about:blank" {
+            String::new()
+        } else {
+            url.as_str().to_string()
+        };
         let webview = WebViewBuilder::new(&self.servo, self.offscreen.clone())
             .url(url)
             .hidpi_scale_factor(Scale::new(pixels_per_point))
             .delegate(self.delegate.clone())
             .build();
-        let tab_id = self.tabs.open(title, "");
+        let tab_id = self.tabs.open(title, shown);
         self.webviews.insert(tab_id, webview);
         self.dirty_pages.insert(tab_id);
         self.activate_tab(tab_id);
+        Some(tab_id)
     }
 
     /// Makes `tab_id` the active tab and brings the whole UI in sync with it.
+    /// Activating a paused container resumes it (like clicking a paused
+    /// container to bring it back).
     fn activate_tab(&mut self, tab_id: u64) {
         if !self.tabs.activate_id(tab_id) {
             return;
         }
+        self.paused_tabs.remove(&tab_id);
         self.ui.input_mode = InputMode::Page;
         self.ui.address_dirty = false;
         self.ui.focus_address = false;
         self.ui.suggestions.clear();
         self.ui.suggestion_index = None;
         self.ui.suggestions_open = false;
+        self.ui.palette.open = false;
+        self.ui.palette.error = None;
         let url = self.tab_url(tab_id);
         self.ui.address_text = url.clone();
         self.ui.synced_url = url;
@@ -702,6 +803,8 @@ impl Running {
         self.sync_visibility();
         self.dirty_pages.insert(tab_id);
         self.update_window_title();
+        self.refresh_start_pages();
+        self.save_session();
         self.window.request_redraw();
     }
 
@@ -717,6 +820,7 @@ impl Running {
         }
         let removed = self.webviews.remove(&tab_id);
         self.dirty_pages.remove(&tab_id);
+        self.paused_tabs.remove(&tab_id);
         self.dialogs.retain(|dialog| dialog.tab_id != tab_id);
         match self.tabs.active_id() {
             Some(active) => {
@@ -726,6 +830,8 @@ impl Running {
                 self.ui.suggestions.clear();
                 self.ui.suggestion_index = None;
                 self.ui.suggestions_open = false;
+                self.ui.palette.open = false;
+                self.ui.palette.error = None;
                 let url = self.tab_url(active);
                 self.ui.address_text = url.clone();
                 self.ui.synced_url = url;
@@ -734,13 +840,333 @@ impl Running {
                 self.sync_visibility();
                 self.dirty_pages.insert(active);
                 self.update_window_title();
+                self.refresh_start_pages();
+                self.save_session();
                 self.window.request_redraw();
             },
             None => {
+                self.save_session();
                 self.exit_requested = true;
             },
         }
         drop(removed);
+    }
+
+    // ------------------------------------------------------------------
+    // Container lifecycle (pause / resume / restart / duplicate)
+    // ------------------------------------------------------------------
+
+    /// Next container after `tab_id` (wrapping around) that is still running.
+    /// Returns None when every other container is paused.
+    fn next_running_tab_after(&self, tab_id: u64) -> Option<u64> {
+        let tabs = self.tabs.tabs();
+        let count = tabs.len();
+        if count <= 1 {
+            return None;
+        }
+        let start = tabs.iter().position(|tab| tab.id == tab_id).unwrap_or(0);
+        for step in 1..count {
+            let candidate = &tabs[(start + step) % count];
+            if !self.paused_tabs.contains(&candidate.id) {
+                return Some(candidate.id);
+            }
+        }
+        None
+    }
+
+    /// `docker pause`: the container stops taking input, focus and repainting.
+    /// If it was the active tab, the next running container becomes active;
+    /// when no other container is running it stays on screen frozen (amber
+    /// dot). Paused containers are never resumed behind the user's back.
+    fn pause_tab(&mut self, tab_id: u64) {
+        if self.tabs.get(tab_id).is_none() || !self.paused_tabs.insert(tab_id) {
+            return;
+        }
+        if self.tabs.active_id() == Some(tab_id) {
+            self.leave_page_cursor();
+            match self.next_running_tab_after(tab_id) {
+                Some(next_id) => self.activate_tab(next_id),
+                None => {
+                    if let Some(webview) = self.webviews.get(&tab_id) {
+                        webview.set_focused(false);
+                    }
+                },
+            }
+        }
+        self.sync_visibility();
+        self.refresh_start_pages();
+        self.save_session();
+        self.window.request_redraw();
+    }
+
+    /// `docker unpause`: the container is running again; if it is the active
+    /// tab it gets keyboard focus back.
+    fn resume_tab(&mut self, tab_id: u64) {
+        if !self.paused_tabs.remove(&tab_id) {
+            return;
+        }
+        self.sync_visibility();
+        self.dirty_pages.insert(tab_id);
+        self.refresh_start_pages();
+        self.save_session();
+        self.window.request_redraw();
+    }
+
+    /// `docker restart`: hard reload that drops the HTTP cache first.
+    fn hard_reload_active(&mut self) {
+        let Some(tab_id) = self.tabs.active_id() else {
+            return;
+        };
+        self.paused_tabs.remove(&tab_id);
+        self.ui.address_dirty = false;
+        self.servo.network_manager().clear_cache();
+        self.sync_visibility();
+        if self.tab_is_start_page(tab_id) {
+            if let (Some(url), Some(webview)) =
+                (self.fresh_start_url(), self.webviews.get(&tab_id))
+            {
+                webview.load(url);
+            }
+        } else if let Some(webview) = self.webviews.get(&tab_id) {
+            webview.reload();
+        }
+        self.refresh_start_pages();
+        self.save_session();
+        self.window.request_redraw();
+    }
+
+    fn restart_tab(&mut self, tab_id: u64) {
+        if self.tabs.get(tab_id).is_none() {
+            return;
+        }
+        if self.tabs.active_id() != Some(tab_id) {
+            self.activate_tab(tab_id);
+        }
+        self.enter_page_mode();
+        self.hard_reload_active();
+    }
+
+    fn duplicate_tab(&mut self, tab_id: u64) {
+        let Some(tab) = self.tabs.get(tab_id) else {
+            return;
+        };
+        let url = tab.url.clone();
+        if url.is_empty() {
+            // The start page has no URL of its own: duplicate it as a new tab.
+            self.open_new_tab();
+            return;
+        }
+        let title = if tab.title.is_empty() {
+            "Завантаження…".to_string()
+        } else {
+            tab.title.clone()
+        };
+        match Url::parse(&url) {
+            Ok(parsed) => {
+                self.open_tab(parsed, &title);
+            },
+            Err(error) => {
+                log::warn!("cannot duplicate {url:?}: {error}");
+                self.open_new_tab();
+            },
+        }
+    }
+
+    /// Opens the local data directory ("volumes") in the OS file manager.
+    fn open_data_dir(&mut self) {
+        let dir = self.data_dir.clone();
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            log::warn!("could not create data directory: {error}");
+            return;
+        }
+        let spawned = if cfg!(target_os = "windows") {
+            std::process::Command::new("explorer.exe").arg(&dir).spawn()
+        } else if cfg!(target_os = "macos") {
+            std::process::Command::new("open").arg(&dir).spawn()
+        } else {
+            std::process::Command::new("xdg-open").arg(&dir).spawn()
+        };
+        match spawned {
+            Ok(_) => log::info!("opened data directory {}", dir.display()),
+            Err(error) => log::warn!("could not open data directory: {error}"),
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Session (open containers) persistence
+    // ------------------------------------------------------------------
+
+    fn save_session(&self) {
+        let session = SessionState {
+            tabs: self
+                .tabs
+                .tabs()
+                .iter()
+                .map(|tab| SessionTab {
+                    url: tab.url.clone(),
+                    paused: self.paused_tabs.contains(&tab.id),
+                })
+                .collect(),
+            active: self.tabs.active_index().unwrap_or(0),
+        };
+        if let Err(error) = session.save_to(&self.data_dir.join("session.json")) {
+            log::warn!("could not save session: {error}");
+        }
+    }
+
+    /// Restores the containers of the previous run. Returns false when there
+    /// is no saved session (first start).
+    fn restore_session(&mut self) -> bool {
+        let session = SessionState::load_from(&self.data_dir.join("session.json"));
+        if session.tabs.is_empty() {
+            return false;
+        }
+        let mut opened: Vec<(u64, bool)> = Vec::new();
+        for item in &session.tabs {
+            let tab_id = if item.url.is_empty() {
+                self.open_new_tab()
+            } else {
+                match Url::parse(&item.url) {
+                    Ok(url) => self.open_tab(url, "Завантаження…"),
+                    Err(error) => {
+                        log::warn!("skipping saved address {:?}: {error}", item.url);
+                        None
+                    },
+                }
+            };
+            if let Some(id) = tab_id {
+                if item.paused {
+                    self.paused_tabs.insert(id);
+                }
+                opened.push((id, item.paused));
+            }
+        }
+        if opened.is_empty() {
+            return false;
+        }
+        let index = session.active.min(opened.len() - 1);
+        let (active_id, was_paused) = opened[index];
+        self.activate_tab(active_id);
+        if was_paused {
+            // The active container was paused when the session was saved.
+            self.paused_tabs.insert(active_id);
+            self.sync_visibility();
+        }
+        self.refresh_start_pages();
+        self.save_session();
+        true
+    }
+
+    /// Pushes fresh container counters and the saved "Образи" list into every
+    /// open start page so the dashboards stay live while tabs are opened,
+    /// paused, closed or bookmarked.
+    fn refresh_start_pages(&self) {
+        let status = self.start_status(0);
+        let running_label = start_page::containers_label(status.running);
+        let paused_text = start_page::paused_label(status.paused);
+        let images_html = start_page::images_section_html(self.bookmarks.items());
+        let running_js = serde_json::to_string(&running_label).unwrap_or_default();
+        let paused_js = serde_json::to_string(&paused_text).unwrap_or_default();
+        let images_js = serde_json::to_string(&images_html).unwrap_or_default();
+        let display = if status.paused > 0 { "'inline-flex'" } else { "'none'" };
+        let script = format!(
+            "(function(){{var c=document.getElementById('c-count');if(!c){{return;}}\
+             c.textContent={running_js};var p=document.getElementById('c-paused');if(p){{p.textContent={paused_js};}}\
+             var w=document.getElementById('c-paused-wrap');if(w){{w.style.display={display};}}\
+             var s=document.getElementById('c-images');if(s){{s.innerHTML={images_js};}}}})()"
+        );
+        for (tab_id, webview) in &self.webviews {
+            // Paused start pages stay frozen; `resume_tab` refreshes them.
+            if self.paused_tabs.contains(tab_id) {
+                continue;
+            }
+            if self.tab_is_start_page(*tab_id) {
+                webview.evaluate_javascript(script.clone(), |_result| {});
+            }
+        }
+    }
+
+    /// True for the built-in dashboard tabs (they have no address of their own).
+    fn tab_is_start_page(&self, tab_id: u64) -> bool {
+        self.tabs.get(tab_id).is_some_and(|tab| tab.url.is_empty())
+    }
+
+    /// A freshly built start page URL for the current tabs and saved images.
+    fn fresh_start_url(&self) -> Option<Url> {
+        let status = self.start_status(0);
+        let start = start_page::start_url(self.bookmarks.items(), &status, &self.data_dir_display());
+        match Url::parse(&start) {
+            Ok(url) => Some(url),
+            Err(error) => {
+                log::error!("start page URL is invalid: {error}");
+                None
+            },
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Command palette (Ctrl+K)
+    // ------------------------------------------------------------------
+
+    fn open_palette(&mut self) {
+        if self.has_active_dialog() || self.tabs.is_empty() {
+            return;
+        }
+        self.ui.palette.open = true;
+        self.ui.palette.input.clear();
+        self.ui.palette.error = None;
+        self.ui.palette.focus_requested = true;
+        self.ui.input_mode = InputMode::Page;
+        self.ui.address_dirty = false;
+        self.ui.revert_address = true;
+        self.ui.focus_address = false;
+        self.ui.suggestions.clear();
+        self.ui.suggestion_index = None;
+        self.ui.suggestions_open = false;
+        self.gui.egui_ctx.memory_mut(|memory| memory.stop_text_input());
+        if let Some(webview) = self.active_webview() {
+            webview.set_focused(false);
+        }
+        self.leave_page_cursor();
+        self.window.request_redraw();
+    }
+
+    fn close_palette(&mut self) {
+        self.ui.palette.open = false;
+        self.ui.palette.error = None;
+        self.ui.palette.input.clear();
+        self.enter_page_mode();
+        self.window.request_redraw();
+    }
+
+    fn run_palette_command(&mut self, command: PaletteCommand) {
+        self.ui.palette.open = false;
+        self.ui.palette.error = None;
+        self.ui.palette.input.clear();
+        match command {
+            PaletteCommand::Run(query) => {
+                let resolved = address_input::resolve(&query, &self.prefs.search_url);
+                match Url::parse(&resolved) {
+                    Ok(url) => {
+                        self.open_tab(url, "Завантаження…");
+                    },
+                    Err(error) => log::warn!("cannot open {query:?}: {error}"),
+                }
+            },
+            PaletteCommand::Restart => {
+                self.enter_page_mode();
+                self.hard_reload_active();
+            },
+            PaletteCommand::Remove => self.close_active_tab(),
+            PaletteCommand::New => {
+                self.open_new_tab();
+            },
+            PaletteCommand::Volume => {
+                self.open_data_dir();
+                self.enter_page_mode();
+            },
+        }
+        self.window.request_redraw();
     }
 
     fn next_tab(&mut self) {
@@ -801,7 +1227,8 @@ impl Running {
         }
     }
 
-    /// Called on exit: stores cookies, prefs, history and bookmarks.
+    /// Called on exit: stores every local volume (cookies, prefs, history,
+    /// bookmarks, session) into the user's data directory.
     fn shutdown(&mut self) {
         let now = unix_now();
         cookies_bridge::save(&self.servo, &self.data_dir, now);
@@ -815,6 +1242,7 @@ impl Running {
         if let Err(error) = self.bookmarks.save_to(&self.data_dir.join("bookmarks.json")) {
             log::warn!("could not save bookmarks: {error}");
         }
+        self.save_session();
         log::info!("Dockie shut down cleanly");
     }
 
@@ -829,8 +1257,9 @@ impl Running {
         self.ui.suggestion_index = None;
         self.ui.suggestions_open = false;
         self.gui.egui_ctx.memory_mut(|memory| memory.stop_text_input());
+        let focused = !self.active_is_paused();
         if let Some(webview) = self.active_webview() {
-            webview.set_focused(true);
+            webview.set_focused(focused);
         }
     }
 
@@ -850,6 +1279,8 @@ impl Running {
 
     fn focus_address_bar(&mut self) {
         let tab_url = self.tabs.active().map(|tab| tab.url.clone()).unwrap_or_default();
+        self.ui.palette.open = false;
+        self.ui.palette.error = None;
         self.ui.input_mode = InputMode::Address;
         self.ui.address_dirty = true;
         self.ui.address_text = tab_url.clone();
@@ -868,6 +1299,22 @@ impl Running {
         self.window.request_redraw();
     }
 
+    /// Resumes the active container when it was paused: an explicit
+    /// navigation or reload brings a paused container back to running.
+    fn resume_active_if_paused(&mut self) -> bool {
+        let Some(tab_id) = self.tabs.active_id() else {
+            return false;
+        };
+        if !self.paused_tabs.remove(&tab_id) {
+            return false;
+        }
+        self.dirty_pages.insert(tab_id);
+        self.sync_visibility();
+        self.refresh_start_pages();
+        self.save_session();
+        true
+    }
+
     fn navigate_active(&mut self, url_str: &str) {
         let Some(tab_id) = self.tabs.active_id() else {
             return;
@@ -876,6 +1323,7 @@ impl Running {
             log::warn!("cannot open {url_str:?}: not a valid URL");
             return;
         };
+        self.resume_active_if_paused();
         self.ui.address_text = url.to_string();
         self.ui.address_dirty = false;
         self.ui.suggestions.clear();
@@ -890,27 +1338,48 @@ impl Running {
     }
 
     fn reload_active(&mut self) {
+        self.resume_active_if_paused();
         self.ui.address_dirty = false;
-        if let Some(webview) = self.active_webview() {
+        let Some(tab_id) = self.tabs.active_id() else {
+            return;
+        };
+        if self.tab_is_start_page(tab_id) {
+            // Reloading the built-in dashboard rebuilds it from the current
+            // saved images and container counters.
+            if let (Some(url), Some(webview)) =
+                (self.fresh_start_url(), self.webviews.get(&tab_id))
+            {
+                webview.load(url);
+            }
+            return;
+        }
+        if let Some(webview) = self.webviews.get(&tab_id) {
             webview.reload();
         }
     }
 
     fn go_back(&mut self) {
+        if !self.active_webview().is_some_and(|webview| webview.can_go_back()) {
+            return;
+        }
+        self.resume_active_if_paused();
         self.ui.address_dirty = false;
         if let Some(webview) = self.active_webview() {
-            if webview.can_go_back() {
-                webview.go_back(1);
-            }
+            webview.go_back(1);
         }
     }
 
     fn go_forward(&mut self) {
+        if !self
+            .active_webview()
+            .is_some_and(|webview| webview.can_go_forward())
+        {
+            return;
+        }
+        self.resume_active_if_paused();
         self.ui.address_dirty = false;
         if let Some(webview) = self.active_webview() {
-            if webview.can_go_forward() {
-                webview.go_forward(1);
-            }
+            webview.go_forward(1);
         }
     }
 
@@ -931,6 +1400,8 @@ impl Running {
         if let Err(error) = self.bookmarks.save_to(&self.data_dir.join("bookmarks.json")) {
             log::warn!("could not save bookmarks: {error}");
         }
+        // Keep the "Образи" list of already open dashboards in sync.
+        self.refresh_start_pages();
         self.window.request_redraw();
     }
 
@@ -942,9 +1413,18 @@ impl Running {
             UiAction::Navigate(url) => self.navigate_active(&url),
             UiAction::ActivateTab(tab_id) => self.activate_tab(tab_id),
             UiAction::CloseTab(tab_id) => self.close_tab(tab_id),
-            UiAction::NewTab => self.open_new_tab(),
+            UiAction::NewTab => {
+                self.open_new_tab();
+            },
             UiAction::ToggleBookmark => self.toggle_bookmark(),
             UiAction::FocusPage => self.enter_page_mode(),
+            UiAction::PauseTab(tab_id) => self.pause_tab(tab_id),
+            UiAction::ResumeTab(tab_id) => self.resume_tab(tab_id),
+            UiAction::RestartTab(tab_id) => self.restart_tab(tab_id),
+            UiAction::DuplicateTab(tab_id) => self.duplicate_tab(tab_id),
+            UiAction::OpenPalette => self.open_palette(),
+            UiAction::ClosePalette => self.close_palette(),
+            UiAction::PaletteCommand(command) => self.run_palette_command(command),
         }
     }
 
@@ -987,6 +1467,7 @@ impl Running {
                 prefs,
                 dialogs,
                 dirty_pages,
+                paused_tabs,
                 ..
             } = self;
 
@@ -1005,7 +1486,14 @@ impl Running {
                     &mut actions,
                 );
                 ui.suggestions_open = suggestions_open;
-                ui::tab_strip(ui_root, tabs, Some(active_tab), &mut actions);
+                ui::tab_strip(
+                    ui_root,
+                    tabs,
+                    Some(active_tab),
+                    &mut ui.dock_active,
+                    paused_tabs,
+                    &mut actions,
+                );
 
                 // The rest of the window is the page.
                 let page_rect = ui_root.available_rect_before_wrap();
@@ -1060,6 +1548,14 @@ impl Running {
                         select_choice = shown.select_choice;
                     }
                 }
+
+                // Terminal-style command palette (Ctrl+K), on top of the page.
+                ui::palette::command_palette(
+                    ui_root.ctx(),
+                    &mut ui.palette,
+                    &prefs.search_url,
+                    &mut actions,
+                );
 
                 // Blit the painted page under the panels and dialogs.
                 if let Some(render_to_parent) = offscreen.render_to_parent_callback() {
@@ -1171,6 +1667,9 @@ impl Running {
                 for tab in self.tabs.tabs() {
                     self.dirty_pages.insert(tab.id);
                 }
+                // A narrower window may hide the active container: let the
+                // dock scroll it back into view.
+                self.ui.dock_active = None;
                 self.window.request_redraw();
             },
             WindowEvent::CursorMoved { position, .. } => self.on_cursor_moved(*position),
@@ -1210,6 +1709,16 @@ impl Running {
         let shift = modifiers.shift_key();
         let alt = modifiers.alt_key();
 
+        // While the command palette is open it owns the keyboard; only
+        // Ctrl+K closes it again (Esc and Enter are handled by the palette).
+        if self.ui.palette.open {
+            if ctrl && !alt && matches!(event.physical_key, PhysicalKey::Code(KeyCode::KeyK)) {
+                self.close_palette();
+                return true;
+            }
+            return false;
+        }
+
         if !ctrl && !alt && matches!(&event.logical_key, WinitKey::Named(WinitNamedKey::F5)) {
             self.reload_active();
             return true;
@@ -1234,6 +1743,10 @@ impl Running {
             return false;
         };
         match code {
+            KeyCode::KeyK if !shift && !alt => {
+                self.open_palette();
+                true
+            },
             KeyCode::KeyT if !shift && !alt => {
                 self.open_new_tab();
                 true
@@ -1424,7 +1937,11 @@ impl Running {
     }
 
     fn on_keyboard_input(&mut self, event: &KeyEvent) {
-        if self.ui.input_mode != InputMode::Page || self.has_active_dialog() {
+        if self.ui.input_mode != InputMode::Page
+            || self.has_active_dialog()
+            || self.ui.palette.open
+            || self.active_is_paused()
+        {
             return;
         }
         let input = keymap::keyboard_event_from_winit(event, self.modifiers);
