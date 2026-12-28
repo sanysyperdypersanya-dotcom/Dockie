@@ -66,6 +66,12 @@ target\release\dockie.exe
 `~/Library/Application Support/Dockie`). Іншу теку можна задати змінною середовища `DOCKIE_DATA_DIR`
 (зручно для перевірок), а в самому браузері — командою `volume` у палітрі `Ctrl+K`.
 
+Ярлик `Dockie.lnk` на робочому столі й у меню «Пуск» (іконка — `assets/dockie.ico`) створює:
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\install-shortcut.ps1
+```
+
 `prefs.json`:
 
 ```json
